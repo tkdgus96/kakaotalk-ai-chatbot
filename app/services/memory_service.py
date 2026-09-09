@@ -16,7 +16,7 @@ from app.boss.db import get_conn
 from app.boss.utils.week import now_kst
 from app.config import settings
 from app.dependencies import logger, user_profile_store
-from app.user_identity import fact_where
+from app.user_identity import fact_where, fact_where_for_delete
 
 MEMORY_COMMANDS = {"!기억", "!기억삭제", "!기억끄기", "!기억켜기", "!기억도움"}
 
@@ -93,9 +93,13 @@ def _my_facts(room_id: int, sender: str, user_id: int | None = None) -> list[str
 def _delete_my_facts(
     room_id: int, sender: str, keyword: str | None, user_id: int | None = None
 ) -> int:
+    """Delete this user's facts. Uses `fact_where_for_delete` — never the
+    nickname-OR'ing `fact_where` — so a shared/ambiguous nickname can never
+    delete a stranger's facts; see that function's docstring for the trade-off
+    (pre-`user_key` legacy facts survive `!기억삭제`)."""
     try:
         res = user_profile_store._collection.get(
-            where=fact_where(room_id, sender, user_id),
+            where=fact_where_for_delete(room_id, sender, user_id),
             limit=50,
             include=["documents"],
         )
@@ -110,6 +114,22 @@ def _delete_my_facts(
     except Exception as e:
         logger.warning("memory delete failed: %s", e)
         return 0
+
+
+def _legacy_facts_may_remain(room_id: int, sender: str, user_id: int | None) -> bool:
+    """True if this user might still have nickname-only facts that
+    `_delete_my_facts` deliberately didn't touch (see `fact_where_for_delete`).
+    Best-effort UX hint for the `!기억삭제` reply only — never used to decide
+    what gets deleted."""
+    if user_id is None:
+        return False
+    try:
+        res = user_profile_store._collection.get(
+            where=fact_where(room_id, sender, user_id), limit=1
+        )
+        return bool(res.get("ids")) if isinstance(res, dict) else False
+    except Exception:
+        return False
 
 
 def handle_memory_command(
@@ -131,9 +151,17 @@ def handle_memory_command(
     if name == "!기억삭제":
         keyword = " ".join(args).strip() or None
         n = _delete_my_facts(room_id, sender, keyword, user_id)
+        # Deletion is user_key-only when we have a user_id (see
+        # fact_where_for_delete), so nickname-only facts from before a rename
+        # can survive it -- tell the user rather than let it look like a no-op.
+        hint = (
+            " (옛 닉네임으로 저장된 기억은 남아있을 수 있어 -- !기억 으로 확인해줘)"
+            if _legacy_facts_may_remain(room_id, sender, user_id)
+            else ""
+        )
         if n == 0:
-            return "삭제할 기억을 찾지 못했어."
-        return f"기억 {n}건 삭제했어" + (f" ('{keyword}' 포함)." if keyword else " (전체).")
+            return "삭제할 기억을 찾지 못했어." + hint
+        return f"기억 {n}건 삭제했어" + (f" ('{keyword}' 포함)." if keyword else " (전체).") + hint
     if name == "!기억끄기":
         set_optout(room_id, sender, True, user_id)
         return "앞으로 너에 대한 새 기억은 저장하지 않을게. (!기억켜기 로 되돌릴 수 있어)"

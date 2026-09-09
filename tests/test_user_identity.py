@@ -17,8 +17,10 @@ from app.boss.db import get_conn, init_schema
 from app.config import settings
 from app.services import memory_service as ms
 from app.user_identity import (
+    _shared_nicknames,
     fact_keys,
     fact_where,
+    fact_where_for_delete,
     find_user_id,
     get_aliases,
     record_alias,
@@ -310,6 +312,154 @@ class BackfillHeuristicTests(unittest.TestCase):
         # The leading "(진)" is part of the name, not a weight.
         self.assertEqual(base_nickname("(진)욕안하는다이어트맨"), "(진)욕안하는다이어트맨")
         self.assertEqual(base_nickname(OLD_NICK), "(진)욕안하는다이어트맨")
+
+
+class SharedNicknameSafetyTests(_TempDbTestCase):
+    """Regression coverage for the nickname-reuse leak/destroy bug: a nickname
+    that two different user_ids have worn in the same room must stop being
+    identity evidence, and deletes must never use it at all.
+
+    Scenario: X wrote a fact while going by "온반" before `user_key` existed
+    (no user_key on that fact). X later renamed away. Much later, an unrelated
+    person Y (user_id=99999) renamed *into* "온반". Naively OR-ing "온반" into
+    Y's fact filter (the pre-fix behaviour) surfaces X's fact on read and lets
+    Y's `!기억삭제` destroy it.
+    """
+
+    ROOM = 1
+    SHARED_NICK = "온반"
+    X_ID = 1111111
+    X_NEW_NICK = "엑스새닉네임"
+    Y_ID = 99999
+
+    def setUp(self):
+        super().setUp()
+        # X wore the shared nickname first, then renamed away from it.
+        record_alias(self.ROOM, self.X_ID, self.SHARED_NICK, "2026-01-01T00:00:00")
+        record_alias(self.ROOM, self.X_ID, self.X_NEW_NICK, "2026-02-01T00:00:00")
+        # Y later renamed into the same nickname string, unrelated to X.
+        record_alias(self.ROOM, self.Y_ID, self.SHARED_NICK, "2026-03-01T00:00:00")
+
+        client = chromadb.EphemeralClient()
+        self.collection = client.create_collection(
+            f"shared_nick_test_{uuid.uuid4().hex}", embedding_function=None
+        )
+        self.collection.add(
+            ids=["x-legacy-1", "y-fact-1", "x-newnick-1"],
+            documents=[
+                "[신상] X의 비밀: 연봉 정보",
+                "[선호] Y는 매운거 좋아",
+                "[제약] X는 새 닉네임에서도 채식",
+            ],
+            embeddings=[[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+            metadatas=[
+                # X's pre-user_key fact, stored only under the now-shared nickname.
+                {"room_id": "1", "sender": self.SHARED_NICK},
+                # Y's fact under the same nickname string, but tagged with Y's user_key.
+                {"room_id": "1", "sender": self.SHARED_NICK, "user_key": str(self.Y_ID)},
+                # X's fact under X's current (non-shared) nickname.
+                {"room_id": "1", "sender": self.X_NEW_NICK, "user_key": str(self.X_ID)},
+            ],
+        )
+        self.store = SimpleNamespace(_collection=self.collection)
+
+    def _get(self, where):
+        res = self.collection.get(where=where)
+        return res.get("documents", [])
+
+    # (a) leak blocked -------------------------------------------------
+    def test_reads_never_leak_the_other_owner_of_a_shared_nickname(self):
+        docs = self._get(fact_where(self.ROOM, self.SHARED_NICK, self.Y_ID))
+
+        self.assertIn("[선호] Y는 매운거 좋아", docs)
+        self.assertNotIn("[신상] X의 비밀: 연봉 정보", docs)
+
+    def test_shared_nickname_is_excluded_from_fact_keys_even_as_current_sender(self):
+        # Y's own alias list is just the shared nickname; it must not survive
+        # into the OR clause, so only the user_key branch remains useful.
+        self.assertEqual(fact_keys(self.ROOM, self.SHARED_NICK, self.Y_ID), [])
+
+    # (b) rename recall preserved for the *unshared* case ---------------
+    def test_unshared_rename_recall_is_unaffected(self):
+        w_id = 4242
+        old_nick, new_nick = "옛날닉", "새닉네임"
+        record_alias(self.ROOM, w_id, old_nick, "2026-01-01T00:00:00")
+        record_alias(self.ROOM, w_id, new_nick, "2026-04-01T00:00:00")
+        self.collection.add(
+            ids=["w-legacy-1"],
+            documents=["[제약] W는 갑각류 알레르기"],
+            embeddings=[[0.4, 0.4]],
+            metadatas=[{"room_id": "1", "sender": old_nick}],
+        )
+
+        docs = self._get(fact_where(self.ROOM, new_nick, w_id))
+
+        self.assertIn("[제약] W는 갑각류 알레르기", docs)
+
+    # (c) delete conservatism --------------------------------------------
+    def test_delete_by_user_key_never_touches_the_shared_nickname_owner(self):
+        from app.services import memory_service as ms
+
+        with patch("app.services.memory_service.user_profile_store", self.store):
+            n = ms._delete_my_facts(self.ROOM, self.SHARED_NICK, None, self.Y_ID)
+
+        remaining_ids = set(self.collection.get()["ids"])
+        self.assertEqual(n, 1)  # only Y's own fact
+        self.assertIn("x-legacy-1", remaining_ids)  # X's fact survives
+        self.assertIn("x-newnick-1", remaining_ids)  # unrelated fact survives
+        self.assertNotIn("y-fact-1", remaining_ids)  # Y's own fact is gone
+
+    def test_forget_tool_delete_filter_is_user_key_only_for_a_shared_nickname(self):
+        # fact_where_for_delete must never OR in the shared nickname, even
+        # though fact_where (read side) still would exclude it too -- this
+        # asserts the delete filter's shape directly, independent of that.
+        self.assertEqual(
+            fact_where_for_delete(self.ROOM, self.SHARED_NICK, self.Y_ID),
+            {"$and": [{"room_id": "1"}, {"user_key": str(self.Y_ID)}]},
+        )
+
+    # (d) ambiguous reverse lookup ---------------------------------------
+    def test_find_user_id_refuses_to_guess_for_a_shared_nickname(self):
+        self.assertIsNone(find_user_id(self.ROOM, self.SHARED_NICK))
+        # Unshared nicknames still resolve normally.
+        self.assertEqual(find_user_id(self.ROOM, self.X_NEW_NICK), self.X_ID)
+
+    # (e) legacy (no user_id) path is untouched ---------------------------
+    def test_legacy_path_ignores_shared_nickname_detection_entirely(self):
+        self.assertEqual(
+            fact_where(self.ROOM, self.SHARED_NICK, None),
+            {"$and": [{"room_id": "1"}, {"sender": self.SHARED_NICK}]},
+        )
+        self.assertEqual(
+            fact_where_for_delete(self.ROOM, self.SHARED_NICK, None),
+            {"$and": [{"room_id": "1"}, {"sender": self.SHARED_NICK}]},
+        )
+        docs = self._get(fact_where(self.ROOM, self.SHARED_NICK, None))
+        # Old nickname-only behaviour: matches by sender alone, so it *does*
+        # see X's legacy fact -- unchanged from before this fix, since there
+        # is no user_id to protect here.
+        self.assertIn("[신상] X의 비밀: 연봉 정보", docs)
+
+
+class FindUserIdAmbiguityUnitTests(_TempDbTestCase):
+    """`_shared_nicknames` / `find_user_id` in isolation, without Chroma."""
+
+    def test_shared_nicknames_requires_more_than_one_distinct_user_id(self):
+        record_alias(1, 1, "닉네임", NOW)
+        self.assertEqual(_shared_nicknames(1, ["닉네임"]), set())
+
+        record_alias(1, 2, "닉네임", LATER)
+        self.assertEqual(_shared_nicknames(1, ["닉네임"]), {"닉네임"})
+
+    def test_shared_nicknames_is_scoped_per_room(self):
+        record_alias(1, 1, "닉네임", NOW)
+        record_alias(2, 2, "닉네임", LATER)
+
+        self.assertEqual(_shared_nicknames(1, ["닉네임"]), set())
+        self.assertEqual(_shared_nicknames(2, ["닉네임"]), set())
+
+    def test_empty_candidate_list_short_circuits(self):
+        self.assertEqual(_shared_nicknames(1, []), set())
 
 
 if __name__ == "__main__":
