@@ -42,6 +42,7 @@ class ParseWebhookTests(unittest.TestCase):
         self.assertEqual(msg.room_name, "온기방")
         self.assertEqual(msg.sender, "박민수")
         self.assertEqual(msg.msg, "!매일목록")
+        self.assertEqual(msg.user_id, 99)
 
     def test_parses_json_field_as_string(self):
         msg = parse_iris_webhook(
@@ -50,6 +51,20 @@ class ParseWebhookTests(unittest.TestCase):
 
         self.assertIsNotNone(msg)
         self.assertEqual(msg.chat_id, 7)
+
+    def test_user_id_is_optional_and_never_drops_the_message(self):
+        # 닉네임은 매일 바뀌니 user_id가 신원 키지만, 없거나 깨져도 메시지는 처리돼야 한다.
+        no_id = parse_iris_webhook({"msg": "안녕", "room": "방", "sender": "a", "json": {"chat_id": 7}})
+        bad_id = parse_iris_webhook(
+            {"msg": "안녕", "room": "방", "sender": "a", "json": {"chat_id": 7, "user_id": "abc"}}
+        )
+        top_level_id = parse_iris_webhook(
+            {"msg": "안녕", "room": "방", "sender": "a", "user_id": 42, "json": {"chat_id": 7}}
+        )
+
+        self.assertIsNone(no_id.user_id)
+        self.assertIsNone(bad_id.user_id)
+        self.assertEqual(top_level_id.user_id, 42)
 
     def test_rejects_missing_chat_id_or_empty_msg(self):
         self.assertIsNone(parse_iris_webhook({"msg": "hi", "sender": "a", "json": {}}))

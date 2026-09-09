@@ -12,6 +12,7 @@ from app.dependencies import boss_service, llm, logger, message_buffers, vectors
 from app.graph import graph
 from app.models import KakaoMsg
 from app.prompts import FILTER_SYSTEM_PROMPT, SUMMARIZE_SYSTEM_PROMPT
+from app.user_identity import record_alias
 from app.services.image_service import (
     IMAGE_COMMANDS,
     handle_image_command,
@@ -85,12 +86,21 @@ async def handle_chat(data: KakaoMsg):
     boss_service.touch_room(data.room_id, data.room)
     logger.info("chat_in room_id=%s is_command=%s msg=%r", data.room_id, data.is_command, data.msg)
 
+    # Record the nickname this stable user_id is currently wearing. Done before
+    # the command/allowlist branches so `!기억…` (which short-circuits below)
+    # already sees the current name in the alias history.
+    await asyncio.to_thread(
+        record_alias, data.room_id, data.user_id, data.sender, datetime.now().isoformat()
+    )
+
     parsed = parse_command(data.msg)
     if parsed:
         logger.info("parsed_command room_id=%s name=%s args=%r", data.room_id, parsed.name, parsed.args)
         answer = handle_boss_command(data.room_id, data.sender, parsed.name, parsed.args)
         if answer is None:
-            answer = handle_memory_command(data.room_id, data.sender, parsed.name, parsed.args)
+            answer = handle_memory_command(
+                data.room_id, data.sender, parsed.name, parsed.args, data.user_id
+            )
         if answer is None:
             answer = handle_game_command(data.room_id, data.sender, parsed.name, parsed.args)
         if answer is None:
@@ -160,7 +170,13 @@ async def handle_chat(data: KakaoMsg):
             "messages": graph_messages,
             "buffer_context": buffer_context,
         },
-        config={"configurable": {"room_id": data.room_id, "sender": data.sender}},
+        config={
+            "configurable": {
+                "room_id": data.room_id,
+                "sender": data.sender,
+                "user_id": data.user_id,
+            }
+        },
     )
 
     answer = ""
