@@ -39,6 +39,11 @@ class IrisMessage:
     sender: str
     msg: str
     image_urls: tuple[str, ...] = ()
+    # Stable KakaoTalk user id. `sender` is only a nickname (this room's members
+    # rename themselves daily), so identity-keyed memory keys off this instead.
+    # None when Iris omits it or sends something unparseable — callers fall back
+    # to the nickname, i.e. the pre-user_id behaviour.
+    user_id: int | None = None
 
 
 def _extract_image_urls(msg_type, attachment) -> list[str]:
@@ -87,6 +92,14 @@ def parse_iris_webhook(payload: object) -> IrisMessage | None:
     except (TypeError, ValueError):
         return None
 
+    # Optional on purpose: a missing/garbage user_id must not drop the message,
+    # it just means we fall back to nickname-keyed behaviour for this turn.
+    user_id_raw = raw.get("user_id") if raw.get("user_id") is not None else payload.get("user_id")
+    try:
+        user_id = int(str(user_id_raw))
+    except (TypeError, ValueError):
+        user_id = None
+
     msg = str(payload.get("msg") or raw.get("message") or "").strip()
     sender = str(payload.get("sender") or "").strip()
     room_name = str(payload.get("room") or "").strip()
@@ -96,7 +109,12 @@ def parse_iris_webhook(payload: object) -> IrisMessage | None:
     if not msg and not image_urls:
         return None
     return IrisMessage(
-        chat_id=chat_id, room_name=room_name, sender=sender, msg=msg, image_urls=image_urls
+        chat_id=chat_id,
+        room_name=room_name,
+        sender=sender,
+        msg=msg,
+        image_urls=image_urls,
+        user_id=user_id,
     )
 
 
@@ -240,6 +258,7 @@ async def handle_iris_webhook(payload: object) -> dict:
         msg=message.msg,
         sender=message.sender,
         is_command=is_command_message(message.msg),
+        user_id=message.user_id,
     )
     result = await handle_chat(data)
     answer = (result or {}).get("answer") or ""

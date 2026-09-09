@@ -144,6 +144,19 @@ CREATE TABLE IF NOT EXISTS iris_room_map (
   updated_at TEXT NOT NULL
 );
 
+-- Nickname history per stable Iris user_id. Members rename constantly (they
+-- keep their weight in the nickname), so `sender` alone is not an identity;
+-- this table lets fact lookups recover memory stored under older nicknames.
+CREATE TABLE IF NOT EXISTS user_alias (
+  room_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  sender TEXT NOT NULL,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  PRIMARY KEY (room_id, user_id, sender)
+);
+CREATE INDEX IF NOT EXISTS idx_user_alias_sender ON user_alias(room_id, sender);
+
 CREATE TABLE IF NOT EXISTS llm_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   room_id INTEGER,

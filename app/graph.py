@@ -27,6 +27,7 @@ from app.persona import ensure_persona
 from app.room_topics import ensure_room_topics, get_room_topic_expansions
 from app.prompts import get_system_prompt
 from app.tools import tools
+from app.user_identity import fact_where, find_user_id
 
 FACT_EXTRACTION_PROMPT = """\
 다음은 단톡방의 한 사용자(발화자: {sender})가 방금 한 발화야.
@@ -83,6 +84,9 @@ class ChatState(TypedDict):
     buffer_context: str
     room_id: int
     sender: str
+    # Stable user id when the caller has one (Iris webhook); None on the legacy
+    # bridge and the langgraph dev playground.
+    user_id: int | None
     _forced_tool: bool
 
 
@@ -90,7 +94,14 @@ def _resolve(config):
     cfg = (config or {}).get("configurable", {})
     room_id = int(cfg.get("room_id") or settings.playground_room_id)
     sender = cfg.get("sender") or settings.playground_sender
-    return room_id, sender
+    # No default for user_id: the playground/legacy paths genuinely don't have
+    # one, and a fake value would key memory to a non-existent person.
+    raw_user_id = cfg.get("user_id")
+    try:
+        user_id = int(raw_user_id) if raw_user_id is not None else None
+    except (TypeError, ValueError):
+        user_id = None
+    return room_id, sender, user_id
 
 
 def _last_human_text(messages: list) -> str:
@@ -101,17 +112,31 @@ def _last_human_text(messages: list) -> str:
     return last.content if hasattr(last, "content") else str(last)
 
 
-def _load_user_facts(room_id: int, sender: str, limit: int = 50) -> list[str]:
+def _load_user_facts(
+    room_id: int, sender: str, user_id: int | None = None, limit: int = 50
+) -> list[str]:
     """Load all known facts for a user by key. Facts per user are few, so we
-    skip embedding-based ranking and just return them all."""
+    skip embedding-based ranking and just return them all.
+
+    With a user_id the filter also covers every nickname that user has worn in
+    this room (see app/user_identity.py) — nickname-keyed facts written before a
+    rename would otherwise be unreachable."""
     try:
         res = user_profile_store._collection.get(
-            where={"$and": [{"room_id": str(room_id)}, {"sender": sender}]},
+            where=fact_where(room_id, sender, user_id),
             limit=limit,
         )
     except Exception:
         return []
     return res.get("documents", []) if isinstance(res, dict) else []
+
+
+def _load_member_facts(room_id: int, member: str) -> list[str]:
+    """Facts for another member named in the query ("허재승 알레르기 뭐였지?").
+    All we have is a nickname, so reverse-map it to a stable user_id first —
+    that member may have stored their facts under a different name. Returns the
+    plain sender-keyed result when the alias table knows nothing about it."""
+    return _load_user_facts(room_id, member, find_user_id(room_id, member))
 
 
 def _detect_date_recap_request(query: str) -> tuple[str, datetime, datetime] | None:
@@ -375,7 +400,7 @@ def _chat_log_iso(dt: datetime) -> str:
 
 
 async def retrieve(state: ChatState, config) -> dict:
-    room_id, sender = _resolve(config)
+    room_id, sender, user_id = _resolve(config)
     query = _last_human_text(state["messages"])
 
     absolute_dates = _extract_requested_absolute_dates(query)
@@ -407,6 +432,7 @@ async def retrieve(state: ChatState, config) -> dict:
             "room_persona": "",
             "room_id": room_id,
             "sender": sender,
+            "user_id": user_id,
         }
 
     date_recap = _detect_date_recap_request(query)
@@ -426,6 +452,7 @@ async def retrieve(state: ChatState, config) -> dict:
             "room_persona": "",
             "room_id": room_id,
             "sender": sender,
+            "user_id": user_id,
         }
 
     try:
@@ -443,7 +470,7 @@ async def retrieve(state: ChatState, config) -> dict:
     # only fetched when the question actually calls for memory — otherwise it's
     # noise that distracts factual/current/chit-chat answers (and costs latency).
     fact_texts, room_senders = await asyncio.gather(
-        asyncio.to_thread(_load_user_facts, room_id, sender),
+        asyncio.to_thread(_load_user_facts, room_id, sender, user_id),
         asyncio.to_thread(list_room_senders, room_id),
     )
     summary_docs, fts_hits, fts_windows, evidence_lines = [], [], [], []
@@ -469,7 +496,7 @@ async def retrieve(state: ChatState, config) -> dict:
 
     mentioned = _detect_mentioned_members(query, room_senders, sender)
     mentioned_fact_lists = await asyncio.gather(
-        *(asyncio.to_thread(_load_user_facts, room_id, member) for member in mentioned)
+        *(asyncio.to_thread(_load_member_facts, room_id, member) for member in mentioned)
     )
     mentioned_sections = [
         f"[{member}에 대해 알려진 사실]\n" + "\n".join(f"- {t}" for t in facts)
@@ -507,6 +534,7 @@ async def retrieve(state: ChatState, config) -> dict:
         "room_persona": persona,
         "room_id": room_id,
         "sender": sender,
+        "user_id": user_id,
     }
 
 
@@ -824,6 +852,7 @@ def _normalize_chat_output(text: str) -> str:
 async def store(state: ChatState) -> dict:
     room_id = state.get("room_id", settings.playground_room_id)
     sender = state.get("sender", settings.playground_sender)
+    user_id = state.get("user_id")
     now = datetime.now().isoformat()
 
     last_human = None
@@ -835,18 +864,20 @@ async def store(state: ChatState) -> dict:
     if last_human:
         from app.services.memory_service import is_opted_out
 
-        if not await asyncio.to_thread(is_opted_out, room_id, sender):
+        if not await asyncio.to_thread(is_opted_out, room_id, sender, user_id):
             content = last_human.content if isinstance(last_human.content, str) else str(last_human.content)
-            await _extract_and_store_user_facts(content, room_id, sender, now)
+            await _extract_and_store_user_facts(content, room_id, sender, now, user_id)
     return {}
 
 
-async def _extract_and_store_user_facts(text: str, room_id: int, sender: str, now: str) -> None:
+async def _extract_and_store_user_facts(
+    text: str, room_id: int, sender: str, now: str, user_id: int | None = None
+) -> None:
     existing = await asyncio.to_thread(
         user_profile_store.similarity_search,
         text,
         k=10,
-        filter={"$and": [{"room_id": str(room_id)}, {"sender": sender}]},
+        filter=fact_where(room_id, sender, user_id),
     )
     existing_block = "\n".join(f"- {d.page_content}" for d in existing) if existing else "(없음)"
 
@@ -884,9 +915,13 @@ async def _extract_and_store_user_facts(text: str, room_id: int, sender: str, no
                 page_content=f"[{fact_type}] {fact_text}",
                 metadata={
                     "room_id": str(room_id),
+                    # `sender` stays for display and for legacy-fact lookups;
+                    # `user_key` is the rename-proof identity (omitted when the
+                    # caller has no stable user_id, e.g. the playground).
                     "sender": sender,
                     "fact_type": fact_type,
                     "timestamp": now,
+                    **({"user_key": str(user_id)} if user_id is not None else {}),
                 },
             )
         )

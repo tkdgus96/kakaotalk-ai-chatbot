@@ -64,8 +64,12 @@ The same graph backs both the webhook and the `langgraph dev` UI.
 - **Recency** — `SQLChatMessageHistory` (last `max_history_messages`, Postgres or SQLite); older history is transiently summarized.
 - **Long-term semantic** — `context_summary` docs in the Chroma `chat_history` collection, produced by buffer flushes; embeddings catch paraphrase.
 - **Keyword/verbatim** — SQLite FTS5 (`chat_log_fts`, trigram tokenizer) over raw inbound messages (`app/chat_log.py`); exact-substring recall, no embeddings. Complements the semantic path.
-- **Per-user facts** — `user_profile` Chroma collection, loaded **all by key** (room+sender), not ranked — so constraints (allergies, etc.) are never dropped from the top-k.
+- **Per-user facts** — `user_profile` Chroma collection, loaded **all by key** (room + user identity), not ranked — so constraints (allergies, etc.) are never dropped from the top-k.
 - **Room persona** — `room_persona` SQLite table, refreshed weekly (`app/persona.py`).
+
+### User identity (`app/user_identity.py`)
+
+Members of the main room keep their body weight in their KakaoTalk nickname and edit it daily, so `sender` is **not** an identity (one person produced 20 distinct `sender` strings). The Iris webhook carries a stable `json.user_id`, which flows `parse_iris_webhook` → `KakaoMsg.user_id` → graph config → `ChatState`. Every inbound message upserts `(room_id, user_id, sender)` into the `user_alias` table, and new facts get a `user_key` (= `str(user_id)`) metadata field next to the display-only `sender`. Fact lookups (`_load_user_facts`, `!기억`, memory tools) match `user_key OR sender IN <every alias>`, so a rename no longer orphans memory. Everything falls back to nickname-only behaviour when `user_id` is absent (legacy `POST /chat`, `langgraph dev`). `scripts/backfill_user_alias.py` is a one-shot, dry-run-by-default heuristic for pre-`user_id` history (groups nicknames by base name after stripping the weight suffix).
 
 Raw conversation turns are intentionally **not embedded** (avoids embedding cost, low-precision fragment retrieval, and stale-data recall such as weeks-old stock prices); FTS handles their keyword recall instead.
 
