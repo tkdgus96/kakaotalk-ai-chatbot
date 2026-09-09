@@ -24,6 +24,12 @@ from app.config import settings
 from app.dependencies import fact_extractor_llm, light_llm, llm, user_profile_store, vectorstore
 from app.memory_policy import validate_memory_fact
 from app.persona import ensure_persona
+from app.recommendation import (
+    get_recent_recommendations,
+    parse_recommended_items,
+    record_recommendations,
+    recommendation_user_key,
+)
 from app.room_topics import ensure_room_topics, get_room_topic_expansions
 from app.prompts import get_system_prompt
 from app.tools import tools
@@ -79,6 +85,11 @@ class ChatState(TypedDict):
     messages: Annotated[list, add_messages]
     retrieved_context: str
     user_facts: str
+    # Recommendation-request-only fields (see _is_recommendation_request): hard
+    # constraints (비선호/제약) split out of user_facts into their own strong
+    # block, and recently-suggested items to avoid repeating. Empty otherwise.
+    hard_constraints: str
+    recent_recommendations: str
     mentioned_facts: str
     room_persona: str
     buffer_context: str
@@ -137,6 +148,25 @@ def _load_member_facts(room_id: int, member: str) -> list[str]:
     that member may have stored their facts under a different name. Returns the
     plain sender-keyed result when the alias table knows nothing about it."""
     return _load_user_facts(room_id, member, find_user_id(room_id, member))
+
+
+_CONSTRAINT_FACT_TYPES = {"비선호", "제약"}
+_FACT_LINE_RE = re.compile(r"^\[([^\]]+)\]")
+
+
+def _split_constraint_facts(fact_texts: list[str]) -> tuple[list[str], list[str]]:
+    """Split loaded fact docs ("[type] text") into (soft, hard).
+
+    Hard = 비선호/제약 — things the user explicitly refused. Soft = everything
+    else (선호/신상/일정/기타). Only used for recommendation requests (see
+    _is_recommendation_request); every other query keeps the old one-block
+    behavior via the caller passing hard=[] through."""
+    soft, hard = [], []
+    for t in fact_texts:
+        m = _FACT_LINE_RE.match(t)
+        fact_type = m.group(1) if m else ""
+        (hard if fact_type in _CONSTRAINT_FACT_TYPES else soft).append(t)
+    return soft, hard
 
 
 def _detect_date_recap_request(query: str) -> tuple[str, datetime, datetime] | None:
@@ -464,6 +494,7 @@ async def retrieve(state: ChatState, config) -> dict:
     wants_log_evidence = _asks_room_log_evidence(query)
     include_bot_evidence = _asks_bot_audit(query)
     needs_recall = _needs_recall(query)
+    is_recommendation = _is_recommendation_request(query)
 
     # Always cheap: this user's facts (constraints) + room member list.
     # Heavy past-chat recall (semantic summaries, FTS, windows, evidence) is
@@ -473,6 +504,14 @@ async def retrieve(state: ChatState, config) -> dict:
         asyncio.to_thread(_load_user_facts, room_id, sender, user_id),
         asyncio.to_thread(list_room_senders, room_id),
     )
+
+    # Recommendation-only: pull recent suggestions for dedup. Cheap single
+    # query, only fired on the subset of turns that need it.
+    recent_rec_items: list[str] = []
+    if is_recommendation:
+        recent_rec_items = await asyncio.to_thread(
+            get_recent_recommendations, room_id, recommendation_user_key(sender, user_id)
+        )
     summary_docs, fts_hits, fts_windows, evidence_lines = [], [], [], []
     if needs_recall:
         summary_docs, fts_hits, fts_windows, evidence_lines = await asyncio.gather(
@@ -520,7 +559,16 @@ async def retrieve(state: ChatState, config) -> dict:
     if fts_windows and not (wants_log_evidence and not include_bot_evidence):
         context_parts.append("검색 hit 전후 맥락:\n" + "\n\n".join(fts_windows))
     context = "\n\n".join(context_parts)
-    user_facts = "\n".join(f"- {t}" for t in fact_texts) if fact_texts else ""
+
+    # Recommendation requests get 비선호/제약 promoted into their own hard block
+    # (see chat()); every other query keeps the old single-block behavior.
+    if is_recommendation:
+        soft_fact_texts, hard_fact_texts = _split_constraint_facts(fact_texts)
+    else:
+        soft_fact_texts, hard_fact_texts = fact_texts, []
+    user_facts = "\n".join(f"- {t}" for t in soft_fact_texts) if soft_fact_texts else ""
+    hard_constraints = "\n".join(f"- {t}" for t in hard_fact_texts) if hard_fact_texts else ""
+    recent_recommendations = "\n".join(f"- {t}" for t in recent_rec_items) if recent_rec_items else ""
 
     try:
         persona = await ensure_persona(room_id)
@@ -530,6 +578,8 @@ async def retrieve(state: ChatState, config) -> dict:
     return {
         "retrieved_context": context,
         "user_facts": user_facts,
+        "hard_constraints": hard_constraints,
+        "recent_recommendations": recent_recommendations,
         "mentioned_facts": mentioned_facts,
         "room_persona": persona,
         "room_id": room_id,
@@ -577,6 +627,8 @@ async def chat(state: ChatState) -> dict:
     room_id = state.get("room_id", settings.playground_room_id)
     context = state.get("retrieved_context", "")
     user_facts = state.get("user_facts", "")
+    hard_constraints = state.get("hard_constraints", "")
+    recent_recommendations = state.get("recent_recommendations", "")
     mentioned_facts = state.get("mentioned_facts", "")
     persona = state.get("room_persona", "")
     query = _last_human_text(state["messages"])
@@ -607,6 +659,24 @@ async def chat(state: ChatState) -> dict:
         system_content += (
             f"\n\n{sender}에 대해 알려진 사실 (선호/제약/신상). "
             f"답변할 때 이 사실들을 위반하지 말 것:\n{user_facts}"
+        )
+    if hard_constraints:
+        # Promoted out of user_facts above (see _split_constraint_facts) so a
+        # recommendation request can't dilute a refusal in with soft preferences
+        # — the 2026-08-22 log this is based on had a user re-reject salad and
+        # flour-based food after already stating both as constraints earlier.
+        system_content += (
+            "\n\n[절대 지켜야 하는 제약 — 위반하면 답변 실패]\n"
+            f"{sender}가 명시적으로 거부한 것들이다. 아래에 해당하는 것은 후보에서 완전히 제외하고, "
+            "비슷한 변형(예: 밀가루 → 파스타/피자/토스트/면류, 샐러드 → 모든 샐러드류)도 함께 제외할 것.\n"
+            f"{hard_constraints}"
+        )
+    if recent_recommendations:
+        # Soft on purpose (unlike the block above): a room's food options aren't
+        # infinite, so treating this as a hard ban can make the model unable to
+        # produce an answer at all.
+        system_content += (
+            "\n\n최근에 이미 추천한 것 (되도록 겹치지 말 것):\n" f"{recent_recommendations}"
         )
     if mentioned_facts:
         system_content += (
@@ -833,6 +903,37 @@ def _needs_recall(query: str) -> bool:
     )
 
 
+_RECOMMENDATION_MARKERS = (
+    "ㅁㅁㅈ",  # "뭐먹지" initialism, the most common form in this room's logs
+    "뭐 먹지",
+    "뭐먹지",
+    "뭐 먹을",
+    "뭐먹을",
+    "점메추",
+    "저메추",
+    "메뉴 추천",
+    "야식",
+    "점심",
+    "저녁",
+    "추천해줘",
+    "추천",
+)
+
+
+def _is_recommendation_request(query: str) -> bool:
+    """Whether this query is asking the bot to recommend something.
+
+    Food/menu recommendation is the single biggest bot-command category in
+    this room (24% of 275 sampled commands, ahead of stock lookups at 17.5%),
+    and it's the one where repeating an already-rejected suggestion is most
+    visible to users (see the 2026-08-22 session that drove this change).
+    Deliberately broad keyword match: firing on "주식 추천"/"여행지 추천" is
+    harmless (it only adds a constraint/dedup block the model won't need),
+    while missing a real food ask is what caused the repeat-rejection loop."""
+    text = re.sub(r"^\[[^\]]+\]:\s*", "", query.strip())
+    return any(marker in text for marker in _RECOMMENDATION_MARKERS)
+
+
 def _should_answer_from_retrieved_context(query: str, context: str) -> bool:
     if not context:
         return False
@@ -867,7 +968,29 @@ async def store(state: ChatState) -> dict:
         if not await asyncio.to_thread(is_opted_out, room_id, sender, user_id):
             content = last_human.content if isinstance(last_human.content, str) else str(last_human.content)
             await _extract_and_store_user_facts(content, room_id, sender, now, user_id)
+            if _is_recommendation_request(content):
+                await _store_recommended_items(state, room_id, sender, user_id, now)
     return {}
+
+
+async def _store_recommended_items(
+    state: ChatState, room_id: int, sender: str, user_id: int | None, now: str
+) -> None:
+    """Parse the bot's own reply for recommended items and record them for
+    dedup (see app/recommendation.py). No extra LLM call: the reply is almost
+    always a numbered list, so a regex is enough and keeps this free."""
+    messages = state.get("messages") or []
+    if not messages:
+        return
+    last = messages[-1]
+    if not isinstance(last, AIMessage):
+        return
+    reply_text = last.content if isinstance(last.content, str) else str(last.content)
+    items = parse_recommended_items(reply_text)
+    if not items:
+        return
+    user_key = recommendation_user_key(sender, user_id)
+    await asyncio.to_thread(record_recommendations, room_id, user_key, items, now)
 
 
 async def _extract_and_store_user_facts(

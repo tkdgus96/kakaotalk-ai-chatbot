@@ -225,6 +225,20 @@ CREATE TABLE IF NOT EXISTS chat_summary_cache (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (room_id, date_label, query_key)
 );
+
+-- What we've already recommended to whom, so the next "뭐 먹지" avoids
+-- repeating an item/category the user just rejected (app/recommendation.py).
+-- `user_key` follows app/user_identity.py's identity scheme (str(user_id), or
+-- `sender` when no stable user_id is available) — never sender-only, since
+-- nicknames in this room change daily.
+CREATE TABLE IF NOT EXISTS recent_recommendation (
+  room_id INTEGER NOT NULL,
+  user_key TEXT NOT NULL,
+  item TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recent_recommendation_lookup
+  ON recent_recommendation(room_id, user_key, created_at);
 """
         )
         # Migrations for pre-existing DBs (ADD COLUMN is a no-op error if present).
