@@ -189,22 +189,41 @@ def seed_room_map_from_env() -> None:
 
 
 class IrisClient:
+    # Extra attempts (beyond the first) for send_text, with backoff. Text is the
+    # only signal a user gets that the bot is alive, and a bare "one flaky POST
+    # = silence" was part of the same retry-storm pattern this whole change
+    # exists to fix. send_image_b64 is NOT retried the same way: image payloads
+    # are base64-inlined (large) and a generation is expensive, so a doubled
+    # payload on a flaky connection costs more than it's worth — it just logs
+    # and returns False like before.
+    _SEND_TEXT_RETRY_DELAYS = (0.5, 1.0)
+
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url or settings.iris_base_url).rstrip("/")
 
     async def send_text(self, chat_id: int, message: str) -> bool:
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                res = await client.post(
-                    f"{self.base_url}/reply",
-                    json={"type": "text", "room": str(chat_id), "data": message},
+        attempts = 1 + len(self._SEND_TEXT_RETRY_DELAYS)
+        for attempt in range(attempts):
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    res = await client.post(
+                        f"{self.base_url}/reply",
+                        json={"type": "text", "room": str(chat_id), "data": message},
+                    )
+                if res.status_code == 200:
+                    return True
+                logger.warning(
+                    "iris /reply status=%s chat_id=%s attempt=%d/%d",
+                    res.status_code, chat_id, attempt + 1, attempts,
                 )
-            if res.status_code != 200:
-                logger.warning("iris /reply status=%s chat_id=%s", res.status_code, chat_id)
-            return res.status_code == 200
-        except Exception as e:
-            logger.warning("iris /reply failed chat_id=%s err=%s", chat_id, e)
-            return False
+            except Exception as e:
+                logger.warning(
+                    "iris /reply failed chat_id=%s attempt=%d/%d err=%s",
+                    chat_id, attempt + 1, attempts, e,
+                )
+            if attempt < attempts - 1:
+                await asyncio.sleep(self._SEND_TEXT_RETRY_DELAYS[attempt])
+        return False
 
     async def send_image_b64(self, chat_id: int, b64: str) -> bool:
         """Send one image. `b64` is raw base64 (no data: prefix), per Iris /reply."""

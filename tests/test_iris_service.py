@@ -1,11 +1,15 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 from app.boss.db import get_conn, init_schema
 from app.boss.repositories.boss_repository import BossRepository
 from app.config import settings
+from app.services import iris_service
 from app.services.iris_service import (
+    IrisClient,
     chat_id_for_room,
     is_command_message,
     is_self_message,
@@ -161,6 +165,77 @@ class OutboxSenderTests(unittest.IsolatedAsyncioTestCase):
         with get_conn() as conn:
             row = conn.execute("SELECT status FROM bot_outbox").fetchone()
         self.assertEqual(row["status"], "PENDING")
+
+
+class _FakeAsyncClient:
+    """Stand-in for httpx.AsyncClient. Each instantiation (send_text opens a
+    fresh `async with httpx.AsyncClient(...)` per attempt) pulls the next
+    scripted result off a shared queue."""
+
+    def __init__(self, responses, timeout=None):
+        self._responses = responses
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def post(self, url, json=None):
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return SimpleNamespace(status_code=item)
+
+
+def _client_factory(responses):
+    def _make(timeout=None):
+        return _FakeAsyncClient(responses, timeout=timeout)
+
+    return _make
+
+
+class SendTextRetryTests(unittest.IsolatedAsyncioTestCase):
+    """send_text retries a couple of times on failure before giving up —
+    a single flaky /reply used to mean the room heard nothing at all."""
+
+    async def test_succeeds_after_transient_failures_without_extra_delay_cost(self):
+        responses = [500, 500, 200]  # fails twice, then Iris recovers
+        client = IrisClient(base_url="http://iris.local")
+
+        with patch.object(iris_service.httpx, "AsyncClient", _client_factory(responses)), \
+                patch.object(iris_service.asyncio, "sleep", new=AsyncMock()) as mock_sleep:
+            ok = await client.send_text(123, "안녕")
+
+        self.assertTrue(ok)
+        self.assertEqual(responses, [])  # all 3 scripted attempts were consumed
+        # Backoff schedule: 0.5s then 1.0s between the 3 attempts.
+        mock_sleep.assert_any_call(0.5)
+        mock_sleep.assert_any_call(1.0)
+        self.assertEqual(mock_sleep.await_count, 2)
+
+    async def test_gives_up_after_exhausting_retries_and_returns_false(self):
+        responses = [500, 500, 500]  # every attempt fails
+        client = IrisClient(base_url="http://iris.local")
+
+        with patch.object(iris_service.httpx, "AsyncClient", _client_factory(responses)), \
+                patch.object(iris_service.asyncio, "sleep", new=AsyncMock()) as mock_sleep:
+            ok = await client.send_text(123, "안녕")
+
+        self.assertFalse(ok)
+        self.assertEqual(responses, [])
+        self.assertEqual(mock_sleep.await_count, 2)  # no sleep after the final attempt
+
+    async def test_network_exception_is_treated_like_a_failed_attempt_and_retried(self):
+        responses = [ConnectionError("refused"), 200]
+        client = IrisClient(base_url="http://iris.local")
+
+        with patch.object(iris_service.httpx, "AsyncClient", _client_factory(responses)), \
+                patch.object(iris_service.asyncio, "sleep", new=AsyncMock()):
+            ok = await client.send_text(123, "안녕")
+
+        self.assertTrue(ok)
+        self.assertEqual(responses, [])
 
 
 if __name__ == "__main__":
