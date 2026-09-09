@@ -6,6 +6,7 @@ from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from app.boss.services.command_parser import parse_command
+from app.boss.utils.week import now_kst
 from app.chat_log import add_chat_log
 from app.config import settings
 from app.dependencies import boss_service, llm, logger, message_buffers, vectorstore
@@ -24,6 +25,34 @@ from app.services.memory_service import handle_memory_command
 from app.services.game_stats import handle_game_command
 from app.services.summary_service import handle_summary_command
 from app.services.feedback_service import maybe_log_correction
+
+# 침묵 대신 보내는 실패 폴백 문구들. 한 곳에 모아 방 톤(반말, 담백)을 일관되게 유지하고,
+# 로그 없이 어느 경로에서 왔는지 문구만 보고 구분할 수 있게 한다(원인별로 문구를 다르게 유지).
+#
+# 배경: 실측 로그에서 커맨드 275건 중 31건(11.3%)이 30분 내 동일 커맨드 재시도였다 —
+# 파이프라인이 죽거나 빈 답을 반환해도 방에 아무 말도 안 나가서 유저가 계속 두드린 것.
+PIPELINE_ERROR_FALLBACK = "미안, 방금 요청 처리하다 문제가 생겼어. 잠시 뒤에 다시 시도해줄래?"
+EMPTY_ANSWER_FALLBACK = "음... 방금 건 답을 못 만들었어. 다시 물어봐줄래?"
+THROTTLE_NOTICE = "잠깐, 요청이 너무 많아. 1분 뒤에 다시 불러줘."
+
+# allow_chat()이 방을 스로틀할 때마다 매번 "잠깐, 요청이 너무 많아"를 보내면 스팸 방지
+# 취지가 무색해지지만, 완전 침묵은 재시도를 유발한다(위 통계 참고). 그래서 (방, 분) 창당
+# 최초 1회만 안내한다. usage_service.allow_chat()과 같은 "분" 단위 윈도로 키를 맞춘다.
+# 창이 바뀌면 지난 창의 항목을 통째로 지워서 dict가 무한히 자라지 않게 한다.
+_throttle_notified_rooms: set[int] = set()
+_throttle_notified_window: str | None = None
+
+
+def _throttle_notice_once(room_id: int) -> str:
+    global _throttle_notified_window
+    window = now_kst().strftime("%Y-%m-%dT%H:%M")
+    if window != _throttle_notified_window:
+        _throttle_notified_rooms.clear()
+        _throttle_notified_window = window
+    if room_id in _throttle_notified_rooms:
+        return ""
+    _throttle_notified_rooms.add(room_id)
+    return THROTTLE_NOTICE
 
 
 async def flush_buffer(room_id: int):
@@ -144,40 +173,57 @@ async def handle_chat(data: KakaoMsg):
     # Per-room chat throttle: protect against spam-driven LLM cost.
     if not allow_chat(data.room_id, settings.chat_per_min_limit):
         logger.info("chat throttled room_id=%s", data.room_id)
-        return {"answer": ""}
+        return {"answer": _throttle_notice_once(data.room_id)}
 
     history = SQLChatMessageHistory(
         session_id=str(data.room_id),
         connection_string=settings.db_connection_string,
     )
-    history_msgs = history.messages
 
-    graph_messages: list = []
-    if len(history_msgs) > settings.max_history_messages:
-        summary = await summarize_history(history_msgs)
-        graph_messages.append(SystemMessage(content=f"이전 대화 요약:\n{summary}"))
-        graph_messages.extend(history_msgs[-settings.max_history_messages :])
-    else:
-        graph_messages.extend(history_msgs)
-    graph_messages.append(HumanMessage(content=f"[{data.sender}]: {data.msg}"))
+    # Everything from here down touches the DB and/or the LLM (history read,
+    # optional summary LLM call, the LangGraph pipeline). Any of these throwing
+    # used to bubble all the way up to the /iris route and produce a bare 500 —
+    # no reply sent, room goes completely silent (see module-level note on the
+    # 11.3% same-command retry rate this traced back to). Guard the whole block
+    # so a crash anywhere here degrades to a fallback reply instead of silence.
+    try:
+        history_msgs = history.messages
 
-    recent_buffer = message_buffers.get(data.room_id, [])
-    buffer_context = "\n".join(recent_buffer) if recent_buffer else ""
+        graph_messages: list = []
+        if len(history_msgs) > settings.max_history_messages:
+            summary = await summarize_history(history_msgs)
+            graph_messages.append(SystemMessage(content=f"이전 대화 요약:\n{summary}"))
+            graph_messages.extend(history_msgs[-settings.max_history_messages :])
+        else:
+            graph_messages.extend(history_msgs)
+        graph_messages.append(HumanMessage(content=f"[{data.sender}]: {data.msg}"))
 
-    start_image_collection(data.room_id)
-    result = await graph.ainvoke(
-        {
-            "messages": graph_messages,
-            "buffer_context": buffer_context,
-        },
-        config={
-            "configurable": {
-                "room_id": data.room_id,
-                "sender": data.sender,
-                "user_id": data.user_id,
-            }
-        },
-    )
+        recent_buffer = message_buffers.get(data.room_id, [])
+        buffer_context = "\n".join(recent_buffer) if recent_buffer else ""
+
+        start_image_collection(data.room_id)
+        result = await graph.ainvoke(
+            {
+                "messages": graph_messages,
+                "buffer_context": buffer_context,
+            },
+            config={
+                "configurable": {
+                    "room_id": data.room_id,
+                    "sender": data.sender,
+                    "user_id": data.user_id,
+                }
+            },
+        )
+    except Exception:
+        # Log the full traceback for diagnosis, but keep the user-facing text
+        # generic. Don't touch `history` — neither add_user_message nor
+        # add_ai_message ran for this turn, so next turn's context isn't
+        # polluted with a half-finished exchange.
+        logger.exception(
+            "chat pipeline failed room_id=%s sender=%s msg=%r", data.room_id, data.sender, data.msg
+        )
+        return {"answer": PIPELINE_ERROR_FALLBACK}
 
     answer = ""
     for m in reversed(result["messages"]):
@@ -191,6 +237,11 @@ async def handle_chat(data: KakaoMsg):
     images = take_generated_images(data.room_id)
     if images:
         return {"answer": answer, "images": images}
+    if not answer:
+        # The pipeline finished cleanly but produced nothing to say and no
+        # image — that's a bug for a command turn (unlike the non-command
+        # buffering path above, which is *supposed* to stay silent).
+        return {"answer": EMPTY_ANSWER_FALLBACK}
     return {"answer": answer}
 
 
