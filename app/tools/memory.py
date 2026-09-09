@@ -6,7 +6,7 @@ from langchain_core.tools import tool
 from app.config import settings
 from app.dependencies import user_profile_store
 from app.memory_policy import validate_memory_fact
-from app.user_identity import fact_where, find_user_id
+from app.user_identity import fact_where, fact_where_for_delete, find_user_id
 
 
 @tool
@@ -65,9 +65,28 @@ async def forget_user_memory(sender: str, room_id: int | None = None) -> str:
     target_room_id = room_id or settings.playground_room_id
     user_id = find_user_id(target_room_id, sender)
     try:
+        # user_key-only delete (never the nickname-OR'ing fact_where): a
+        # shared/ambiguous nickname must not be able to delete someone else's
+        # facts. See fact_where_for_delete's docstring for the trade-off.
         user_profile_store._collection.delete(
-            where=fact_where(target_room_id, sender, user_id)
+            where=fact_where_for_delete(target_room_id, sender, user_id)
+        )
+        # Best-effort UX hint: pre-user_key facts under an old nickname are
+        # deliberately outside the delete above, so check whether any are
+        # still reachable and say so instead of looking like a silent no-op.
+        legacy_remaining = user_id is not None and bool(
+            (
+                user_profile_store._collection.get(
+                    where=fact_where(target_room_id, sender, user_id), limit=1
+                )
+                or {}
+            ).get("ids")
         )
     except Exception as exc:
         return f"기억 삭제 실패: {exc}"
-    return f"{sender}에 대한 저장된 기억을 삭제했습니다."
+    hint = (
+        " (옛 닉네임으로 저장된 기억은 남아있을 수 있어 -- !기억 으로 확인해줘)"
+        if legacy_remaining
+        else ""
+    )
+    return f"{sender}에 대한 저장된 기억을 삭제했습니다." + hint

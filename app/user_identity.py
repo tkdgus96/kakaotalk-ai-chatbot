@@ -62,37 +62,81 @@ def get_aliases(room_id: int, user_id: int | None) -> list[str]:
 
 
 def find_user_id(room_id: int, sender: str) -> int | None:
-    """Reverse lookup: which user_id most recently answered to this nickname.
+    """Reverse lookup: which user_id has answered to this nickname.
 
     Used when all we have is a name someone typed in a question ("홍길동 알레르기
     뭐였지?") — that name may be an older nickname of a member who has since
-    renamed. Returns None on an empty/legacy `user_alias` table, which keeps
-    the caller on the old sender-only path.
+    renamed. Returns None both when the table knows nothing about the name
+    (keeps the caller on the old sender-only path) *and* when more than one
+    user_id has answered to it: nicknames get reused, and picking "whoever
+    used it most recently" would silently resolve to the wrong person — wrong
+    reads, and (via callers that route this into a delete filter) unrecoverable
+    wrong deletes. Ambiguous means "don't know", not "guess".
     """
     if not sender:
         return None
     try:
         with get_conn() as conn:
-            row = conn.execute(
-                "SELECT user_id FROM user_alias WHERE room_id=? AND sender=? "
-                "ORDER BY last_seen DESC LIMIT 1",
+            rows = conn.execute(
+                "SELECT DISTINCT user_id FROM user_alias WHERE room_id=? AND sender=?",
                 (room_id, sender),
-            ).fetchone()
-        return int(row["user_id"]) if row else None
+            ).fetchall()
+        if len(rows) != 1:
+            return None
+        return int(rows[0]["user_id"])
     except Exception:
         return None
+
+
+def _shared_nicknames(room_id: int, senders: list[str]) -> set[str]:
+    """Which of `senders` have been worn by more than one user_id in this room.
+
+    A shared nickname is not identity evidence: OR-ing it into `fact_where`
+    would surface a stranger's facts on read, and `forget_user_memory` /
+    `_delete_my_facts` used to delete by that same OR'd filter, so it could
+    destroy them too — that cross-contamination is the bug this function
+    exists to close. Scoped to the caller's candidate names (a handful, not a
+    table scan) and backed by the existing `idx_user_alias_sender` index, so
+    this stays as cheap as the alias/find_user_id lookups already run per
+    fact query.
+    """
+    if not senders:
+        return set()
+    try:
+        placeholders = ",".join("?" for _ in senders)
+        with get_conn() as conn:
+            rows = conn.execute(
+                f"SELECT sender FROM user_alias WHERE room_id=? AND sender IN ({placeholders}) "
+                "GROUP BY sender HAVING COUNT(DISTINCT user_id) > 1",
+                (room_id, *senders),
+            ).fetchall()
+        return {str(r["sender"]) for r in rows if r["sender"]}
+    except Exception:
+        # Fail closed: if we can't tell which names are ambiguous, treat every
+        # candidate as ambiguous (narrow the alias set) rather than risk
+        # OR-ing in a nickname that turns out to belong to someone else too.
+        return set(senders)
 
 
 def fact_keys(room_id: int, sender: str, user_id: int | None) -> list[str]:
     """The nickname set a fact lookup for this user should match.
 
-    Always includes the current `sender` so a stale/empty alias table can't
-    hide facts that were just written.
+    Includes the current `sender` (so a stale/empty alias table can't hide
+    facts that were just written) plus every nickname `user_id` has worn in
+    this room — *except* nicknames also worn by some other user_id, which are
+    dropped even when one of them is the current `sender`. A shared nickname
+    stops being identity evidence for anyone, current owner included: keeping
+    it just for "current sender" would still cross-match the other person's
+    facts. Trade-off (documented for `!기억`/`!기억삭제` callers too): a member
+    whose current or past nickname is shared loses reach to any fact stored
+    only under that nickname (pre-`user_key` facts); their `user_key`-tagged
+    facts are unaffected since those match on user_id, not sender.
     """
     names = [n for n in get_aliases(room_id, user_id) if n]
     if sender and sender not in names:
         names.append(sender)
-    return names
+    shared = _shared_nicknames(room_id, names)
+    return [n for n in names if n not in shared]
 
 
 def fact_where(
@@ -105,9 +149,13 @@ def fact_where(
 
     Facts written after this change carry `user_key` (= str(user_id)); legacy
     and pre-rename facts only carry the nickname they were stored under, so we
-    OR in every alias we know for that user. Two people sharing one nickname in
-    the same room would cross-match, which KakaoTalk makes unlikely and which
-    the `user_key` clause avoids for all new facts.
+    OR in every alias we know for that user — except nicknames `fact_keys` has
+    identified as shared with another user_id in this room, which are excluded
+    so a renamed-into collision can't surface (read) a stranger's facts. This
+    filter is read-oriented and still best-effort against unknown collisions
+    (e.g. a shared nickname that hasn't been recorded as shared yet); for
+    deletes, which can't be undone if that best effort is wrong, use
+    `fact_where_for_delete` instead.
     """
     room = {"room_id": str(room_id)}
     if user_id is None:
@@ -123,3 +171,23 @@ def fact_where(
             {"$or": [{"user_key": str(user_id)}, {"sender": {"$in": names}}]},
         ]
     }
+
+
+def fact_where_for_delete(room_id: int, sender: str, user_id: int | None) -> dict:
+    """Chroma `where` filter for *deleting* one user's facts — deliberately
+    narrower than `fact_where`.
+
+    Reads can tolerate an occasional false positive (correctable, and now
+    guarded by `_shared_nicknames`); deletes can't. So this filter never OR's
+    in a nickname: with a `user_id`, match on `user_key` alone. The cost is
+    that facts written before this user's `user_id` was known (nickname-only,
+    pre-rename or pre-this-feature) are outside a `!기억삭제`'s reach — that is
+    the intended, conservative trade-off; callers should tell the user their
+    old-nickname memories may still be around (see `handle_memory_command`).
+    Without a `user_id` (legacy bridge/playground path) there is no other
+    identifier, so this stays identical to the old sender-only delete.
+    """
+    room = {"room_id": str(room_id)}
+    if user_id is None:
+        return {"$and": [room, {"sender": sender}]}
+    return {"$and": [room, {"user_key": str(user_id)}]}
