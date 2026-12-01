@@ -178,3 +178,26 @@ class ThrottleNoticeTests(_ChatServiceTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnapprovedRoomTests(_ChatServiceTestCase):
+    def _other(self, text, sender="손님"):
+        return KakaoMsg(room_id=777, room="낯선방", msg=text, sender=sender, is_command=text.startswith("!"))
+
+    async def test_commands_wait_for_approval(self):
+        from app.services import room_access
+
+        room_access._last_hint.clear()
+        with patch.object(settings, "admin_senders", set()), patch.object(settings, "admin_room_id", 0), \
+                patch.object(settings, "report_chat_id", 0):
+            first = await chat_service.handle_chat(self._other("!보스매주 검마"))
+            again = await chat_service.handle_chat(self._other("!기억"))
+            request = await chat_service.handle_chat(self._other("!사용신청 우리방"))
+        self.assertIn("!사용신청", first["answer"])
+        self.assertEqual(again["answer"], "")  # hint only once a day
+        self.assertIn("사용 신청을 보냈어요", request["answer"])
+
+    async def test_admin_commands_still_work_outside_the_allowlist(self):
+        with patch.object(settings, "admin_senders", {"관리자"}):
+            out = await chat_service.handle_chat(self._other("!방목록", sender="관리자"))
+        self.assertIn("없어요", out["answer"])
