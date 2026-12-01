@@ -1,0 +1,11 @@
+[Unit]
+Description=Pull-based deploy of the KakaoTalk bot (origin/main)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=sang
+Environment=HOME=/home/sang
+ExecStart=/home/sang/workspace/kakao-talk-ai-bot/deploy/auto-deploy/auto-deploy.sh
+TimeoutStartSec=1200
