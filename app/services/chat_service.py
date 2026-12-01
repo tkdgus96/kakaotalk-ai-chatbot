@@ -28,7 +28,7 @@ from app.services.summary_service import handle_summary_command
 from app.services.feedback_service import maybe_log_correction
 from app.services.ops_service import ToolUsageCallback, record_event
 from app.services.report_service import handle_report_command
-from app.services import plan_detect
+from app.services import patch_notes, plan_detect, room_access
 from app.services.dutch_pay import handle_dutch_command
 from app.services.maple_watch import handle_maple_command
 from app.services.site import handle_site_command
@@ -112,7 +112,7 @@ def _help_text() -> str:
         "• 사진 이해: 사진 올린 뒤 !이 사진 뭐야\n"
         "• 답장: 봇 메시지에 답장하면 ! 없이도 이어서 질문 가능. 다른 사람 메시지에 답장하며 !질문하면 그 메시지 기준으로 답해\n"
         "• 기억: !기억 / !기억삭제 [키워드] / !기억끄기 / !기억켜기\n"
-        "• 대화 요약: !요약 [오늘|어제|N일]\n"
+        "• 대화 요약: !요약 (내가 마지막으로 말한 뒤 놓친 대화) / !요약 [오늘|어제|N일]\n"
         "• 게임 랭킹: !기록 / !단어기록 / !챌린지기록 / !내기록 (기간: 주/월/오늘)\n"
         "• 보스: !보스도움\n"
         "• 운영 리포트(관리자): !리포트 [오늘|주간|N일]\n"
@@ -122,8 +122,10 @@ def _help_text() -> str:
         "• 약속 감지: !약속감지 켜기 (대화 속 약속에 리마인더를 제안)\n"
         "• 더치페이: 영수증 올리고 '!4명이서 나눠줘' / !더치목록 / !더치완료 [번호] [이름]\n"
         "• 심층 조사: '!~ 자세히 조사해서 정리해줘' (몇 분 뒤 결과를 올려줘)\n"
-        "• 메이플: !메이플알림 켜기 / !메이플이벤트 / 스펙업 비교·환산표·성장·길드 순위는 그냥 물어봐\n"
-        "• 내 보스 현황: !내보스 (처음엔 본인 넥슨 API 키 등록 링크를 보내줘) / !내보스 키삭제"
+        "• 메이플: !메이플알림 켜기 (업데이트·썬데이·점검 같은 중요 공지, 전체는 !메이플알림 전체) / !메이플이벤트 / 스펙업 비교·환산표·성장·길드 순위는 그냥 물어봐\n"
+        "• 내 보스 현황: !내보스 (처음엔 본인 넥슨 API 키 등록 링크를 보내줘) / !내보스 키삭제\n"
+        "• 패치노트: !패치노트 켜기 (봇이 업데이트되면 바뀐 점을 이 방에 정리해줘)\n"
+        "• 방 사용 신청: !사용신청 [쓰고 싶은 방] / 승인 코드를 받으면 그 방에서 !사용시작 [코드] (관리자: !방목록 / !방승인 N / !방거절 N / !방해제 방ID)"
     )
 
 
@@ -177,9 +179,15 @@ async def handle_chat(data: KakaoMsg):
         if answer is None:
             answer = handle_game_command(data.room_id, data.sender, parsed.name, parsed.args)
         if answer is None:
-            answer = await handle_summary_command(data.room_id, parsed.name, parsed.args)
+            answer = await handle_summary_command(
+                data.room_id, parsed.name, parsed.args, data.sender, data.user_id
+            )
         if answer is None:
             answer = await handle_report_command(data.room_id, data.sender, parsed.name, parsed.args)
+        if answer is None:
+            answer = room_access.handle_access_command(
+                data.room_id, data.room, data.sender, parsed.name, parsed.args
+            )
         if answer is None and data.room_id in settings.allowed_rooms:
             # Features that post on their own stay limited to allowed rooms.
             answer = await handle_maple_command(data.room_id, data.sender, parsed.name, parsed.args, data.sender_id)
@@ -189,6 +197,8 @@ async def handle_chat(data: KakaoMsg):
                 answer = handle_dutch_command(data.room_id, data.sender, parsed.name, parsed.args)
             if answer is None:
                 answer = handle_site_command(data.room_id, data.sender, parsed.name, data.msg)
+            if answer is None:
+                answer = patch_notes.handle_patch_command(data.room_id, parsed.name, parsed.args)
         if answer is None and parsed.name == "!도움말":
             answer = _help_text()
         if answer is not None:
@@ -205,7 +215,8 @@ async def handle_chat(data: KakaoMsg):
 
     if data.room_id not in settings.allowed_rooms:
         logger.info("New chatroom detected: '%s' (sender: %s)", data.room_id, data.sender)
-        return {"answer": ""}
+        # A !message in a room the admin has not approved gets a once-a-day hint.
+        return {"answer": room_access.unapproved_hint(data.room_id) if data.is_command else ""}
 
     # Image generation ("그려줘") and image description ("이 사진 뭐야") intent is no
     # longer pattern-matched here — the LLM judges it in the graph and calls the

@@ -11,7 +11,8 @@ from datetime import datetime
 from app.boss.db import get_conn, init_schema
 from app.boss.utils.week import now_kst
 
-MAPLE_NOTICE = "maple_notice"
+MAPLE_NOTICE = "maple_notice"          # important notices only
+MAPLE_NOTICE_ALL = "maple_notice_all"  # every notice
 MAPLE_EVENT = "maple_event"
 PLAN_DETECT = "plan_detect"
 
