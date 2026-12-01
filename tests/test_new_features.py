@@ -404,3 +404,30 @@ class PublicPathGuardTests(unittest.TestCase):
         self.assertIn("만료", page.text)
         # Local calls are untouched.
         self.assertEqual(client.get("/healthz").status_code, 200)
+
+
+class SiteTests(TempDbCase):
+    def test_notice_command_and_pages(self):
+        from fastapi.testclient import TestClient
+
+        from app import create_app
+        from app.services import site
+
+        self.assertEqual(site.parse_notice_command("!공지등록 업데이트 조건 알림 | 주가 알림\n비 알림"),
+                         ("업데이트", "조건 알림", "주가 알림\n비 알림"))
+        self.assertEqual(site.parse_notice_command("!공지등록 점검 안내")[0], "공지")
+        with patch.object(settings, "admin_senders", {"관리자"}), patch.object(settings, "admin_room_id", 0):
+            self.assertIn("관리자만", site.handle_site_command(1, "아무개", "!공지등록", "!공지등록 x | y"))
+            self.assertIn("올렸어요", site.handle_site_command(1, "관리자", "!공지등록",
+                                                              "!공지등록 업데이트 <b>새 기능</b> | 본문"))
+        client = TestClient(create_app())
+        cf = {"cf-ray": "abc"}
+        home = client.get("/", headers=cf)
+        self.assertEqual(home.status_code, 200)
+        self.assertIn("Data based on NEXON Open API", home.text)
+        self.assertIn("not associated with NEXON Korea", home.text)
+        self.assertIn("&lt;b&gt;새 기능&lt;/b&gt;", home.text)  # escaped
+        self.assertEqual(client.get("/commands", headers=cf).status_code, 200)
+        notices = client.get("/notices?category=업데이트", headers=cf)
+        self.assertIn("업데이트 (1)", notices.text)
+        self.assertEqual(client.get("/chat", headers=cf).status_code, 404)

@@ -1,0 +1,287 @@
+"""Public website: landing page, command list, notices and bot status.
+
+Served through the Cloudflare tunnel at /, /commands and /notices. Notices are
+posted from KakaoTalk by admins (`!공지등록 업데이트 제목 | 본문`). The NEXON Open
+API terms (제6조 ④) require stating that the API is used, and forbid implying an
+official affiliation (제5조 ④), so every page carries both lines in the footer.
+"""
+
+from __future__ import annotations
+
+import html
+from datetime import datetime
+
+from app.boss.db import get_conn, init_schema
+from app.boss.utils.week import now_kst
+
+BOT_NAME = "온반봇"
+CATEGORIES = ("공지", "업데이트")
+SITE_COMMANDS = {"!공지등록", "!공지삭제", "!공지목록"}
+
+# ------------------------------------------------------------------ notices
+
+
+def add_notice(category: str, title: str, body: str) -> int:
+    now = now_kst().isoformat()
+    init_schema()
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO site_notice (category, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (category, title, body, now, now),
+        )
+        return int(cur.lastrowid)
+
+
+def delete_notice(notice_id: int) -> bool:
+    init_schema()
+    with get_conn() as conn:
+        return conn.execute("DELETE FROM site_notice WHERE id=?", (notice_id,)).rowcount > 0
+
+
+def list_notices(category: str | None = None, limit: int = 100) -> list[dict]:
+    init_schema()
+    sql, args = "SELECT * FROM site_notice", []
+    if category in CATEGORIES:
+        sql, args = sql + " WHERE category=?", [category]
+    with get_conn() as conn:
+        rows = conn.execute(sql + " ORDER BY created_at DESC, id DESC LIMIT ?", (*args, limit)).fetchall()
+    return [{k: r[k] for k in r.keys()} for r in rows]
+
+
+def count_notices() -> dict:
+    init_schema()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT category, COUNT(*) n FROM site_notice GROUP BY category").fetchall()
+    counts = {r["category"]: r["n"] for r in rows}
+    counts["전체"] = sum(counts.values())
+    return counts
+
+
+def parse_notice_command(raw: str) -> tuple[str, str, str] | None:
+    """'!공지등록 업데이트 제목 | 본문 (여러 줄 가능)' -> (category, title, body)."""
+    text = raw.strip()
+    for prefix in ("!공지등록", "！공지등록"):
+        if text.startswith(prefix):
+            text = text[len(prefix):].strip()
+            break
+    category = "공지"
+    for c in CATEGORIES:
+        if text.startswith(c):
+            category, text = c, text[len(c):].strip()
+            break
+    title, _, body = text.partition("|")
+    title, body = title.strip(), body.strip()
+    if not title:
+        return None
+    return category, title[:80], body[:3000]
+
+
+def handle_site_command(room_id: int, sender: str, name: str, raw: str) -> str | None:
+    if name not in SITE_COMMANDS:
+        return None
+    from app.services.report_service import is_admin
+
+    if not is_admin(room_id, sender):
+        return "공지는 봇 관리자만 관리할 수 있어요."
+    if name == "!공지목록":
+        rows = list_notices(limit=10)
+        if not rows:
+            return "등록된 공지가 없어요."
+        return "[최근 공지]\n" + "\n".join(f"#{r['id']} [{r['category']}] {r['title']}" for r in rows)
+    if name == "!공지삭제":
+        arg = raw.split()[1:2]
+        if not arg or not arg[0].lstrip("#").isdigit():
+            return "사용법: !공지삭제 [번호]"
+        return "삭제했어요." if delete_notice(int(arg[0].lstrip("#"))) else "그 번호의 공지가 없어요."
+    parsed = parse_notice_command(raw)
+    if not parsed:
+        return ("사용법: !공지등록 [공지|업데이트] 제목 | 본문\n"
+                "예) !공지등록 업데이트 조건 알림 추가 | 주가와 비 예보 조건 알림을 쓸 수 있어요.")
+    notice_id = add_notice(*parsed)
+    return f"공지 #{notice_id}를 올렸어요. 홈페이지 공지 페이지에 바로 보여요."
+
+
+# --------------------------------------------------------------- page data
+
+FEATURES = (
+    ("대화와 기억", "메시지 앞에 !를 붙이면 답해요. 방에서 오간 이야기와 사람마다 알려준 내용을 기억해서 이어서 대화해요."),
+    ("메이플스토리", "프리셋 조합 중 가장 높은 전투력을 계산하고, 스펙업 비교와 환산표, 길드 순위, 보스 정산까지 도와줘요."),
+    ("알림", "정한 시각, 매일 반복, 주가와 비 예보 조건에 맞춰 알려줘요. 대화 속 약속을 찾아 리마인더도 제안해요."),
+    ("생활", "영수증 사진으로 더치페이를 나누고, 날씨와 주가, 맛집을 찾고, 오래 걸리는 조사는 정리해서 나중에 올려줘요."),
+)
+
+COMMAND_GROUPS = (
+    ("대화·검색", (
+        ("!질문", "메시지 앞에 !를 붙이면 봇이 답해요. 봇 메시지에 답장하거나 @멘션해도 돼요."),
+        ("!요약 [오늘|어제|N일]", "방 대화를 기간별로 요약해요."),
+        ("!이미지 [검색어]", "웹에서 이미지를 찾아 올려요."),
+        ("!그림 [설명]", "설명대로 그림을 그려요. \"!고양이 그려줘\"처럼 말해도 돼요."),
+        ("!~ 자세히 조사해서 정리해줘", "여러 출처를 읽고 몇 분 뒤 보고서를 올려요."),
+    )),
+    ("기억", (
+        ("!기억", "나에 대해 기억하는 내용을 보여줘요."),
+        ("!기억삭제 [키워드]", "기억한 내용을 지워요. 키워드를 빼면 전부 지워요."),
+        ("!기억끄기 / !기억켜기", "앞으로 나를 기억할지 정해요."),
+    )),
+    ("메이플스토리", (
+        ("!○○ 스펙 알려줘", "캐릭터 정보와 프리셋 조합 중 가장 높은 전투력을 알려줘요."),
+        ("!보공 40이랑 공12 중 뭐가 나아?", "옵션을 바꾸면 전투력이 얼마나 변하는지 비교해요."),
+        ("!공1이 주스탯 몇이야?", "캐릭터 기준 환산표를 보여줘요."),
+        ("!한 달 동안 얼마나 컸어?", "기간별 성장(전투력, 레벨, 포스)을 비교해요."),
+        ("!○○ 길드 순위 (월드)", "길드원 전투력 순위를 집계해서 올려요."),
+        ("!메이플이벤트", "진행 중인 이벤트와 종료일을 보여줘요."),
+        ("!메이플알림 켜기", "새 공지·업데이트·이벤트와 마감 임박 이벤트를 방에 알려줘요."),
+        ("!내보스", "내 계정의 이번 주 남은 보스를 보여줘요. 처음엔 넥슨 API 키 등록 링크를 보내요."),
+        ("!보스도움", "주간 보스 등록, 일정, 드랍, 정산 명령을 안내해요."),
+    )),
+    ("알림", (
+        ("!내일 3시에 회의 알려줘", "정한 시각에 한 번 알려줘요."),
+        ("!매일 8시에 날씨 알려줘", "매일 또는 요일마다 반복해서 알려줘요."),
+        ("!삼성전자 20만원 넘으면 알려줘", "주가가 기준을 넘거나 내려가면 알려줘요."),
+        ("!내일 비 오면 아침에 알려줘", "비 예보가 있으면 정한 시각에 알려줘요."),
+        ("!약속감지 켜기", "대화에서 약속이 정해지면 리마인더를 걸지 물어봐요."),
+    )),
+    ("생활·게임", (
+        ("!4명이서 나눠줘", "영수증 사진이나 금액으로 더치페이를 나누고 정산 여부를 기록해요."),
+        ("!더치목록 / !더치완료 [번호] [이름]", "남은 더치페이를 보고, 보낸 사람을 표시해요."),
+        ("!기록 / !내기록 / !랭킹", "방 게임 기록과 랭킹을 보여줘요."),
+        ("!도움말", "명령어를 한눈에 보여줘요."),
+    )),
+)
+
+# --------------------------------------------------------------------- pages
+
+_CSS = """
+:root{--bg:#f7f8fa;--card:#fff;--text:#1d2129;--muted:#6b7280;--line:#e5e7eb;--accent:#ff7a2f;--accent-soft:#fff1e8;--ok:#16a34a}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--text:#e8eaed;--muted:#9aa0a6;--line:#2a2f3a;--accent:#ff8d4d;--accent-soft:#2a1c14;--ok:#4ade80}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard","Segoe UI",sans-serif;line-height:1.6}
+a{color:inherit;text-decoration:none}
+.wrap{max-width:960px;margin:0 auto;padding:0 16px}
+header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+header .wrap{display:flex;align-items:center;gap:20px;height:56px}
+.logo{font-weight:800;font-size:18px;display:flex;align-items:center;gap:8px}
+.logo i{width:26px;height:26px;border-radius:8px;background:var(--accent);display:inline-block}
+nav{display:flex;gap:16px;margin-left:auto;font-size:15px;color:var(--muted)}
+nav a.on,nav a:hover{color:var(--text)}
+.hero{padding:72px 0 48px}
+.hero h1{font-size:clamp(30px,6vw,48px);line-height:1.2;margin:0 0 14px;letter-spacing:-0.02em}
+.hero h1 b{color:var(--accent)}
+.hero p{color:var(--muted);font-size:clamp(16px,2.4vw,19px);margin:0 0 28px;max-width:640px}
+.btns{display:flex;gap:10px;flex-wrap:wrap}
+.btn{display:inline-block;padding:11px 18px;border-radius:10px;font-weight:600;border:1px solid var(--line);background:var(--card)}
+.btn.main{background:var(--accent);border-color:var(--accent);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:8px 0 56px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.card h3{margin:0 0 6px;font-size:17px}.card p{margin:0;color:var(--muted);font-size:15px}
+.howto{background:var(--accent-soft);border-radius:14px;padding:22px;margin-bottom:56px}
+.howto h2{margin:0 0 8px;font-size:20px}.howto p{margin:4px 0;color:var(--text)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--accent-soft);color:var(--accent);padding:2px 6px;border-radius:6px}
+h2.section{font-size:22px;margin:0 0 14px}
+.page{padding:40px 0 56px}.page h1{font-size:28px;margin:0 0 6px}.page .sub{color:var(--muted);margin:0 0 28px}
+.group{margin-bottom:30px}.group h2{font-size:18px;margin:0 0 10px}
+.cmd{display:flex;gap:14px;align-items:baseline;padding:12px 0;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.cmd code{white-space:nowrap}.cmd span{color:var(--muted);font-size:15px;flex:1;min-width:220px}
+.status{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:24px}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-weight:600;font-size:15px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--ok)}.dot.warn{background:#f59e0b}.dot.bad{background:#ef4444}
+.tabs{display:flex;gap:8px;margin-bottom:16px}.tabs a{padding:6px 14px;border-radius:999px;border:1px solid var(--line);font-size:14px;color:var(--muted)}
+.tabs a.on{background:var(--text);color:var(--bg);border-color:var(--text)}
+.notice{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:12px}
+.notice .meta{display:flex;gap:10px;align-items:center;font-size:13px;color:var(--muted);margin-bottom:6px}
+.badge{font-size:12px;font-weight:700;padding:2px 8px;border-radius:6px;background:var(--accent-soft);color:var(--accent)}
+.badge.n{background:color-mix(in srgb,var(--muted) 18%,transparent);color:var(--text)}
+.notice h3{margin:0 0 6px;font-size:17px}.notice p{margin:0;color:var(--muted);white-space:pre-line;font-size:15px}
+.empty{color:var(--muted);padding:24px 0}
+footer{border-top:1px solid var(--line);padding:28px 0 40px;color:var(--muted);font-size:13px}
+footer p{margin:3px 0}
+@media (max-width:520px){nav{gap:12px;font-size:14px}.hero{padding:48px 0 32px}.cmd code{white-space:normal}
+.cmd span{min-width:0;flex-basis:100%}.howto code{display:inline-block;margin-bottom:2px}}
+"""
+
+
+def _layout(title: str, active: str, body: str) -> str:
+    def link(href, label, key):
+        return f'<a href="{href}" class="{"on" if active == key else ""}">{label}</a>'
+
+    return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)}</title>
+<meta name="description" content="카카오톡 단톡방에서 쓰는 AI 봇, {BOT_NAME}. 대화, 알림, 메이플스토리 전투력 계산까지.">
+<style>{_CSS}</style></head><body>
+<header><div class="wrap"><a class="logo" href="/"><i></i>{BOT_NAME}</a>
+<nav>{link("/commands", "명령어", "commands")}{link("/notices", "공지 및 상태", "notices")}</nav></div></header>
+<main class="wrap">{body}</main>
+<footer><div class="wrap">
+<p>© {now_kst().year} {BOT_NAME}</p>
+<p>This service is not associated with NEXON Korea. 이 서비스는 넥슨코리아와 관련이 없습니다.</p>
+<p>Data based on NEXON Open API.</p>
+</div></footer></body></html>"""
+
+
+def _fmt_date(iso: str) -> str:
+    try:
+        d = datetime.fromisoformat(iso)
+    except ValueError:
+        return iso[:10]
+    return f"{d.year}년 {d.month}월 {d.day}일 {d:%H:%M}"
+
+
+def _notice_html(n: dict) -> str:
+    badge = "badge" if n["category"] == "업데이트" else "badge n"
+    body = f"<p>{html.escape(n['body'])}</p>" if n.get("body") else ""
+    return (f'<article class="notice"><div class="meta"><span class="{badge}">{html.escape(n["category"])}</span>'
+            f'<time>{_fmt_date(n["created_at"])}</time></div><h3>{html.escape(n["title"])}</h3>{body}</article>')
+
+
+def render_home() -> str:
+    cards = "".join(f'<div class="card"><h3>{t}</h3><p>{d}</p></div>' for t, d in FEATURES)
+    latest = list_notices(limit=3)
+    latest_html = "".join(_notice_html(n) for n in latest) or '<p class="empty">아직 올라온 공지가 없어요.</p>'
+    body = f"""
+<section class="hero"><h1>단톡방에서 바로 쓰는<br><b>AI 비서, {BOT_NAME}</b></h1>
+<p>대화를 기억하고, 필요한 순간에 알려주고, 메이플스토리 전투력까지 계산해요. 카카오톡 단톡방에서 메시지 앞에 !만 붙이면 돼요.</p>
+<div class="btns"><a class="btn main" href="/commands">명령어 보기</a><a class="btn" href="/notices">공지 및 상태</a></div></section>
+<div class="grid">{cards}</div>
+<section class="howto"><h2>이렇게 써요</h2>
+<p><code>!오늘 서울 날씨 어때?</code> 메시지 앞에 !를 붙이면 봇이 답해요.</p>
+<p><code>!내일 3시에 회의 알려줘</code> 알림은 말로 부탁하면 등록돼요.</p>
+<p>봇 메시지에 답장하면 !없이도 이어서 물어볼 수 있어요.</p></section>
+<h2 class="section">최근 공지</h2>{latest_html}<p><a class="btn" href="/notices">공지 전체 보기</a></p>
+"""
+    return _layout(f"{BOT_NAME}: 단톡방 AI 비서", "home", body)
+
+
+def render_commands() -> str:
+    groups = []
+    for title, rows in COMMAND_GROUPS:
+        items = "".join(f'<div class="cmd"><code>{html.escape(c)}</code><span>{html.escape(d)}</span></div>'
+                        for c, d in rows)
+        groups.append(f'<section class="group"><h2>{title}</h2>{items}</section>')
+    total = sum(len(rows) for _, rows in COMMAND_GROUPS)
+    body = (f'<section class="page"><h1>명령어</h1><p class="sub">{total}개 기능. '
+            f'예시처럼 자연스럽게 말해도 알아들어요.</p>{"".join(groups)}</section>')
+    return _layout(f"{BOT_NAME}: 명령어", "commands", body)
+
+
+def render_notices(category: str | None, health: dict | None) -> str:
+    counts = count_notices()
+    active = category if category in CATEGORIES else "전체"
+    tabs = "".join(
+        f'<a class="{"on" if active == c else ""}" href="/notices{"" if c == "전체" else "?category=" + c}">'
+        f'{c} ({counts.get(c, 0)})</a>' for c in ("전체", *CATEGORIES)
+    )
+    checks = (health or {}).get("checks", {})
+    if not health:
+        status = '<span class="pill"><i class="dot warn"></i>상태 확인 중</span>'
+    elif health.get("ok"):
+        status = ('<span class="pill"><i class="dot"></i>정상 운영 중</span>'
+                  '<span class="pill"><i class="dot"></i>모든 명령어 사용 가능</span>')
+    elif checks.get("db") and not checks.get("iris"):
+        status = '<span class="pill"><i class="dot warn"></i>카카오톡 연결 점검 중 (답장이 늦을 수 있어요)</span>'
+    else:
+        status = '<span class="pill"><i class="dot bad"></i>일시적인 장애가 있어요</span>'
+    rows = list_notices(category if category in CATEGORIES else None)
+    items = "".join(_notice_html(n) for n in rows) or '<p class="empty">아직 올라온 공지가 없어요.</p>'
+    body = (f'<section class="page"><h1>공지 및 상태</h1><p class="sub">봇 운영 상태와 공지, 업데이트 소식이에요.</p>'
+            f'<div class="status">{status}</div><div class="tabs">{tabs}</div>{items}</section>')
+    return _layout(f"{BOT_NAME}: 공지 및 상태", "notices", body)

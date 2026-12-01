@@ -31,6 +31,7 @@ from app.services.report_service import handle_report_command
 from app.services import plan_detect
 from app.services.dutch_pay import handle_dutch_command
 from app.services.maple_watch import handle_maple_command
+from app.services.site import handle_site_command
 
 # 침묵 대신 보내는 실패 폴백 문구들. 한 곳에 모아 방 톤(반말, 담백)을 일관되게 유지하고,
 # 로그 없이 어느 경로에서 왔는지 문구만 보고 구분할 수 있게 한다(원인별로 문구를 다르게 유지).
@@ -115,6 +116,7 @@ def _help_text() -> str:
         "• 게임 랭킹: !기록 / !단어기록 / !챌린지기록 / !내기록 (기간: 주/월/오늘)\n"
         "• 보스: !보스도움\n"
         "• 운영 리포트(관리자): !리포트 [오늘|주간|N일]\n"
+        "• 홈페이지 공지(관리자): !공지등록 [공지|업데이트] 제목 | 본문 / !공지목록 / !공지삭제 [번호]\n"
         "• 반복/예약 알림: 그냥 '매일 아침 8시에 날씨 알려줘', '매주 월요일 9시에 ~' 처럼 말하면 등록돼\n"
         "• 조건 알림: '!삼성전자 20만원 넘으면 알려줘', '!내일 비 오면 아침에 알려줘'\n"
         "• 약속 감지: !약속감지 켜기 (대화 속 약속에 리마인더를 제안)\n"
@@ -185,6 +187,8 @@ async def handle_chat(data: KakaoMsg):
                 answer = plan_detect.handle_plan_command(data.room_id, parsed.name, parsed.args)
             if answer is None:
                 answer = handle_dutch_command(data.room_id, data.sender, parsed.name, parsed.args)
+            if answer is None:
+                answer = handle_site_command(data.room_id, data.sender, parsed.name, data.msg)
         if answer is None and parsed.name == "!도움말":
             answer = _help_text()
         if answer is not None:

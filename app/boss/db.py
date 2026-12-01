@@ -325,6 +325,16 @@ CREATE TABLE IF NOT EXISTS maple_key_link (
   used_at TEXT
 );
 
+-- Notices and update posts shown on the public website (/notices).
+CREATE TABLE IF NOT EXISTS site_notice (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  category TEXT NOT NULL,          -- 공지 | 업데이트
+  title TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 -- Best-preset combat power per character and day (guild ranking cache).
 CREATE TABLE IF NOT EXISTS maple_power_cache (
   character_name TEXT NOT NULL,

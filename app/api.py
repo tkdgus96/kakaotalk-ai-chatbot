@@ -107,6 +107,32 @@ async def settlement_view(public_token: str):
 
 
 _NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+_SITE_HEADERS = {"Cache-Control": "public, max-age=60", "X-Frame-Options": "DENY"}
+
+
+@router.get("/", response_class=HTMLResponse)
+async def site_home():
+    from app.services import site
+
+    return HTMLResponse(site.render_home(), headers=_SITE_HEADERS)
+
+
+@router.get("/commands", response_class=HTMLResponse)
+async def site_commands():
+    from app.services import site
+
+    return HTMLResponse(site.render_commands(), headers=_SITE_HEADERS)
+
+
+@router.get("/notices", response_class=HTMLResponse)
+async def site_notices(category: str | None = None):
+    from app.services import site
+
+    try:
+        health = await healthz()
+    except Exception:
+        health = None
+    return HTMLResponse(site.render_notices(category, health), headers={**_SITE_HEADERS, "Cache-Control": "no-cache"})
 
 
 @router.get("/maple/key/{token}", response_class=HTMLResponse)

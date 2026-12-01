@@ -15,6 +15,7 @@ from app.services.iris_service import IrisClient, run_outbox_sender, seed_room_m
 # Paths that may be reached from the internet through the Cloudflare tunnel.
 # Everything else (/chat, /iris, /bot/outbox, /debug ...) is for the local bridge only.
 PUBLIC_PATH_PREFIXES = ("/s/", "/maple/key/")
+PUBLIC_EXACT_PATHS = ("/", "/commands", "/notices")  # website (app/services/site.py)
 # Cloudflare sets these on every proxied request; a client cannot remove them.
 _TUNNEL_HEADERS = ("cf-ray", "cf-connecting-ip")
 
@@ -22,7 +23,7 @@ _TUNNEL_HEADERS = ("cf-ray", "cf-connecting-ip")
 def is_tunnel_request_allowed(path: str, headers) -> bool:
     if not any(h in headers for h in _TUNNEL_HEADERS):
         return True  # local call (Iris, health checks)
-    return path.startswith(PUBLIC_PATH_PREFIXES)
+    return path in PUBLIC_EXACT_PATHS or path.startswith(PUBLIC_PATH_PREFIXES)
 
 
 def create_app() -> FastAPI:
