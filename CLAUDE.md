@@ -74,6 +74,10 @@ Backstops in the chat node: a notification request answered without a tool ("알
 
 Plan detection (`app/services/plan_detect.py`, `!약속감지 켜기`): plan-like messages (regex prefilter, then the light model extracts the date expression; the date itself is resolved by `app/tools/reminder.py:_parse_when`) get a "[약속 알림 #N]" suggestion; replying "응" to it registers the reminder in `handle_chat` without the LLM.
 
+### Public website and tunnel
+
+`https://bot.onbanbot.com` is a Cloudflare named tunnel (`onban-bot`, systemd `cloudflared` on the server, config `/etc/cloudflared/config.yml`). Its ingress only forwards `/`, `/commands`, `/notices`, `/s/*` and `/maple/key/*`; the app adds a second lock (`app/__init__.py:is_tunnel_request_allowed`) that rejects any request carrying Cloudflare headers outside those paths, so `/chat`, `/iris` and `/bot/outbox` stay local. The website (`app/services/site.py`) shows features, commands and notices; admins post notices with `!공지등록 [공지|업데이트] 제목 | 본문`. Every page must keep "Data based on NEXON Open API." and the not-affiliated-with-NEXON line (Open API terms 제5조 ④, 제6조 ④).
+
 ### MapleStory combat power (`app/services/maple_power.py`)
 
 Rebuilds the stat sheet from ~17 Nexon documents per character and evaluates every equipment/hyper/ability/union preset combination; the result is calibrated against Nexon's value for the worn presets. Weapon attack is normalised to the same-tier bow (star force rule for stars 1-15). Set membership for other presets comes from `app/assets/maple_sets.json`. Event buffs are detected from grade-0 skill text; only class skills are listed (`_CLASS_SKILLS`). Xenon and Demon Avenger have their own stat formulas and class constants.
