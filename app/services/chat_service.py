@@ -27,7 +27,7 @@ from app.services.game_stats import handle_game_command
 from app.services.summary_service import handle_summary_command
 from app.services.feedback_service import maybe_log_correction
 from app.services.ops_service import ToolUsageCallback, record_event
-from app.services.report_service import handle_report_command
+from app.services.report_service import handle_report_command, is_admin
 from app.services import patch_notes, plan_detect, room_access
 from app.services.dutch_pay import handle_dutch_command
 from app.services.maple_watch import handle_maple_command
@@ -171,6 +171,15 @@ async def handle_chat(data: KakaoMsg):
     parsed = parse_command(data.msg)
     if parsed:
         logger.info("parsed_command room_id=%s name=%s args=%r", data.room_id, parsed.name, parsed.args)
+        access = room_access.handle_access_command(
+            data.room_id, data.room, data.sender, parsed.name, parsed.args
+        )
+        if access is not None:
+            return {"answer": access}
+        # Every other command needs an approved room (or the admin's own chat).
+        if data.room_id not in settings.allowed_rooms and not is_admin(data.room_id, data.sender):
+            logger.info("command in unapproved room room_id=%s name=%s", data.room_id, parsed.name)
+            return {"answer": room_access.unapproved_hint(data.room_id)}
         answer = handle_boss_command(data.room_id, data.sender, parsed.name, parsed.args)
         if answer is None:
             answer = handle_memory_command(
@@ -184,10 +193,6 @@ async def handle_chat(data: KakaoMsg):
             )
         if answer is None:
             answer = await handle_report_command(data.room_id, data.sender, parsed.name, parsed.args)
-        if answer is None:
-            answer = room_access.handle_access_command(
-                data.room_id, data.room, data.sender, parsed.name, parsed.args
-            )
         if answer is None and data.room_id in settings.allowed_rooms:
             # Features that post on their own stay limited to allowed rooms.
             answer = await handle_maple_command(data.room_id, data.sender, parsed.name, parsed.args, data.sender_id)
