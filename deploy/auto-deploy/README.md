@@ -5,7 +5,7 @@
 
 ## 동작
 
-1. `origin/main`에 새 커밋이 있으면 DB와 `.env`를 `~/bot-backups/<시각>/`에 백업한다(최근 10개 유지).
+1. `origin/main`에 새 커밋이 있으면 DB, `.env`, `chroma_db`를 `~/bot-backups/<시각>/`에 백업한다(최근 10개 유지). 매일 백업은 `deploy/backup/`에 따로 있다.
 2. 앞으로 당겨 받는다(fast-forward). 서버에만 있는 커밋이나 커밋하지 않은 수정이 있으면 배포하지 않고 알린다.
 3. `requirements.txt`가 바뀌었으면 패키지를 설치한다.
 4. 단위 테스트를 돌린다. 실패하면 이전 커밋으로 되돌린다.

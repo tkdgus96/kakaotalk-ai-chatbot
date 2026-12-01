@@ -66,6 +66,7 @@ TS=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUPS/$TS"
 cp -a data/boss_bot.db "$BACKUPS/$TS/" 2>/dev/null
 cp -a .env "$BACKUPS/$TS/env"
+[ -d chroma_db ] && tar -C . -czf "$BACKUPS/$TS/chroma_db.tar.gz" chroma_db 2>/dev/null
 echo "$OLD" > "$BACKUPS/$TS/HEAD"
 ls -1dt "$BACKUPS"/20*/ 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -rf
 
