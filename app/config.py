@@ -89,6 +89,10 @@ class Settings:
     admin_senders: set[str]
     report_channels: set[str]
     report_chat_id: int
+    maple_guild_max_members: int
+    enable_feature_watcher: bool
+    maple_key_secret: str
+    maple_key_allow_http: bool
     report_weekly_weekday: int
     bot_shared_token: str | None
     enable_grounded_search: bool
@@ -182,6 +186,14 @@ settings = Settings(
     # Ops report delivery: "email" (SMTP alert channel), "kakao" (bot_outbox -> REPORT_CHAT_ID).
     report_channels={c.strip().lower() for c in os.getenv("REPORT_CHANNELS", "email,kakao").split(",") if c.strip()},
     report_chat_id=int(os.getenv("REPORT_CHAT_ID") or os.getenv("HEALTH_SELF_CHAT_ID", "0") or "0"),
+    # Guild ranking fetches ~17 Nexon documents per member; cap the members per run.
+    maple_guild_max_members=int(os.getenv("MAPLE_GUILD_MAX_MEMBERS", "80")),
+    # Maple notices/events, owner's boss reminder, condition alerts.
+    enable_feature_watcher=os.getenv("ENABLE_FEATURE_WATCHER", "true").lower() in {"1", "true", "yes", "on"},
+    # Fernet key that encrypts users' Nexon API keys. Empty = key registration off.
+    maple_key_secret=os.getenv("MAPLE_KEY_SECRET", ""),
+    # Registration links need an https PUBLIC_BASE_URL; true only for local testing.
+    maple_key_allow_http=os.getenv("MAPLE_KEY_ALLOW_HTTP", "false").lower() in {"1", "true", "yes", "on"},
     # Weekly report weekday (0=Mon .. 6=Sun); -1 disables the weekly report.
     report_weekly_weekday=int(os.getenv("REPORT_WEEKLY_WEEKDAY", "0")),
     bot_shared_token=os.getenv("BOT_SHARED_TOKEN") or None,

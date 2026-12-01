@@ -5,7 +5,7 @@ from typing import Annotated, TypedDict
 import re
 
 from langchain_core.documents import Document
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import ToolMessage, AIMessage, HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -652,6 +652,22 @@ async def chat(state: ChatState) -> dict:
         record_message_usage_safe(forced, "chat", CHAT_MODEL_NAME, room_id, sender)
         return {"messages": [forced], "_forced_tool": True}
 
+    # A notification request answered in text ("알려줄게!") registers nothing:
+    # the user believes an alert exists that never fires. Force the tool once.
+    if (
+        not getattr(response, "tool_calls", None)
+        and not _already_forced(state)
+        and _asks_for_notification(query)
+    ):
+        nudge = SystemMessage(
+            content="사용자가 알림을 요청했어. 말로만 '알려줄게'라고 답하면 실제로는 등록되지 않아. "
+            "반드시 알맞은 도구를 호출해서 등록해: 일회성 시각은 create_reminder, 주가 조건은 create_price_alert, "
+            "비/눈 예보는 create_rain_alert, 매일·매주 반복은 schedule_recurring_reminder."
+        )
+        forced = await llm_with_tools_required.ainvoke(messages + [nudge])
+        record_message_usage_safe(forced, "chat", CHAT_MODEL_NAME, room_id, sender)
+        return {"messages": [forced], "_forced_tool": True}
+
     # Anti-hallucination: if the question needs fresh/computed facts but the
     # model answered from memory (no tool call), force one tool-using retry.
     if (
@@ -683,7 +699,17 @@ def record_message_usage_safe(response, kind, model, room_id, sender):
 
 
 def _already_forced(state) -> bool:
-    return bool(state.get("_forced_tool"))
+    """True once this turn forced a tool, or once any tool already answered this turn.
+    The second check matters: after a tool result the model answers in text, and
+    without it the backstops below would call the tool (or create the alert) again."""
+    if state.get("_forced_tool"):
+        return True
+    for m in reversed(state.get("messages") or []):
+        if isinstance(m, HumanMessage):
+            return False
+        if isinstance(m, ToolMessage):
+            return True
+    return False
 
 
 _FRESH_TOOL_MARKERS = (
@@ -691,6 +717,20 @@ _FRESH_TOOL_MARKERS = (
     "주가", "시세", "환율", "날씨", "기온", "미세먼지", "순위", "얼마", "몇 시", "며칠",
     "환전", "코인", "비트코인", "경기", "결과", "출시",
 )
+
+
+_NOTIFY_RE = re.compile(r"(알려\s*줘|알려\s*주세요|알려\s*줄래|알림|리마인|깨워\s*줘)")
+_NOTIFY_WHEN_RE = re.compile(
+    r"(넘으면|넘어가면|떨어지면|내려가면|오르면|돌파하면|되면|오면|이상이면|이하면|"
+    r"\d+\s*분\s*(뒤|후)|\d+\s*시간\s*(뒤|후)|마다|매일|매주|평일|주말|\d+\s*시|내일|모레|"
+    r"[월화수목금토일]요일)"
+)
+
+
+def _asks_for_notification(query: str) -> bool:
+    """A request to be notified later ("~면 알려줘", "내일 7시에 알려줘")."""
+    text = re.sub(r"^\[[^\]]+\]:\s*", "", query.strip())
+    return bool(_NOTIFY_RE.search(text)) and bool(_NOTIFY_WHEN_RE.search(text))
 
 
 def _needs_fresh_tool(query: str) -> bool:

@@ -715,7 +715,42 @@ def _available(doc: dict, pattern: str, upto: int) -> list[int]:
     return [i for i in range(1, upto + 1) if doc.get(pattern.format(i))]
 
 
-def best_preset_power(docs: dict, now: datetime | None = None, set_table: dict | None = None) -> PresetPower:
+@dataclass
+class _Model:
+    """Everything needed to evaluate any preset combination of one character."""
+    cls: str
+    level: int
+    reported: int
+    current: dict
+    options: dict
+    common: Sheet
+    parts: dict
+    item_lists: dict           # item preset -> list of item dicts
+
+    def sheet(self, combo: dict, extra: Sheet | None = None) -> Sheet:
+        sheets = [self.common, *(self.parts[k][combo[k]] for k in self.parts)]
+        return _merge(*sheets, *([extra] if extra else []))
+
+    def power(self, combo: dict, extra: Sheet | None = None) -> float:
+        return combat_power(self.sheet(combo, extra), self.cls, self.level)
+
+    def combos(self):
+        keys = list(self.options)
+        for values in itertools.product(*(self.options[k] for k in keys)):
+            yield dict(zip(keys, values))
+
+    def best(self, extra: Sheet | None = None, item_extra: dict | None = None) -> tuple[dict, float]:
+        """Best combination; `item_extra` maps item preset -> sheet added to that preset only."""
+        best_combo, best_value = self.current, None
+        for combo in self.combos():
+            add = _merge(*(s for s in (extra, (item_extra or {}).get(combo["item"])) if s))
+            value = self.power(combo, add)
+            if best_value is None or value > best_value:
+                best_combo, best_value = combo, value
+        return best_combo, best_value or 0.0
+
+
+def _build_model(docs: dict, now: datetime | None, set_table: dict | None) -> _Model | PresetPower:
     basic = docs.get("character/basic") or {}
     cls, level = basic.get("character_class") or "", int(_num(basic.get("character_level")))
     stat = {r["stat_name"]: r["stat_value"] for r in (docs.get("character/stat") or {}).get("final_stat") or []}
@@ -748,18 +783,20 @@ def best_preset_power(docs: dict, now: datetime | None = None, set_table: dict |
         if current[key] not in values:
             values.append(current[key])
 
-    common = _common_sheet(docs, cls, level, now)
     current_items = equipment_items(item_doc, None)
     # Set effects of the worn equipment come straight from the API. For another
     # preset the table gives the difference: (table for that preset) - (table for
     # the worn items). Sets the table does not know (cash, pet...) stay as they are.
     api_sets = _set_sheet_from_api(set_doc)
     table_sets_now = _set_sheet_from_table(current_items, table)
+    item_lists = {}
 
     def item_part(preset):
         if preset == current["item"]:
+            item_lists[preset] = current_items
             return _merge(_items_sheet(current_items, cls), api_sets, _title_sheet(item_doc, None, now))
         items = equipment_items(item_doc, preset)
+        item_lists[preset] = items
         sets = _merge(api_sets, _set_sheet_from_table(items, table), _negate(table_sets_now))
         return _merge(_items_sheet(items, cls), sets, _title_sheet(item_doc, preset, now))
 
@@ -769,34 +806,195 @@ def best_preset_power(docs: dict, now: datetime | None = None, set_table: dict |
         "ability": {p: _ability_sheet(ability_doc, p, _ap_stats(docs)) for p in options["ability"]},
         "union": {p: _union_sheet(raider_doc, p) for p in options["union"]},
     }
+    return _Model(cls, level, reported, current, options, _common_sheet(docs, cls, level, now), parts, item_lists)
 
-    def power_of(combo: dict) -> float:
-        return combat_power(_merge(common, *(parts[k][combo[k]] for k in parts)), cls, level)
 
-    modelled = power_of(current)
+def _calibrate(model: _Model) -> tuple[float, bool] | None:
+    modelled = model.power(model.current)
     if modelled <= 0:
-        return PresetPower(False, "장비 정보가 비어 있어 계산할 수 없습니다.", reported=reported)
-    calibration = reported / modelled
+        return None
+    calibration = model.reported / modelled
     # Outside the usual range, Nexon's stat document was taken in a different state
     # than the other documents (it lags behind), so the usual ratio is used instead.
-    low, high, typical = _CALIBRATION_BY_CLASS.get(cls, _CALIBRATION_DEFAULT)
-    reliable = low <= calibration <= high
-    if not reliable:
-        calibration = typical
+    low, high, typical = _CALIBRATION_BY_CLASS.get(model.cls, _CALIBRATION_DEFAULT)
+    if low <= calibration <= high:
+        return calibration, True
+    return typical, False
 
-    best_combo, best_value = current, modelled
-    keys = list(options)
-    for values in itertools.product(*(options[k] for k in keys)):
-        combo = dict(zip(keys, values))
-        value = power_of(combo)
-        if value > best_value:
-            best_combo, best_value = combo, value
 
-    best = reported if best_combo == current and reliable else int(best_value * calibration)
+def best_preset_power(docs: dict, now: datetime | None = None, set_table: dict | None = None) -> PresetPower:
+    model = _build_model(docs, now, set_table)
+    if isinstance(model, PresetPower):
+        return model
+    cal = _calibrate(model)
+    if cal is None:
+        return PresetPower(False, "장비 정보가 비어 있어 계산할 수 없습니다.", reported=model.reported)
+    calibration, reliable = cal
+    best_combo, best_value = model.best()
+    if model.power(model.current) >= best_value:
+        best_combo = model.current
+    best = model.reported if best_combo == model.current and reliable else int(best_value * calibration)
     return PresetPower(
-        True, reported=reported, best=max(best, reported), best_presets=best_combo,
-        current_presets=current, calibration=calibration, reliable=reliable,
+        True, reported=model.reported, best=max(best, model.reported), best_presets=best_combo,
+        current_presets=model.current, calibration=calibration, reliable=reliable,
     )
+
+
+# ------------------------------------------------------------ what-if & tables
+
+def effect_sheet(lines: list[str] | None) -> Sheet:
+    """Item-style option lines ("공격력 +12%", "보스 몬스터 데미지 +40%") as a sheet."""
+    s = Sheet()
+    for line in lines or []:
+        parse_effect(line, s, hp="half")
+    return s
+
+
+@dataclass
+class WhatIf:
+    supported: bool
+    reason: str = ""
+    before: int = 0
+    after: int = 0
+    before_presets: dict = field(default_factory=dict)
+    after_presets: dict = field(default_factory=dict)
+    removed_items: list = field(default_factory=list)
+
+    @property
+    def change_pct(self) -> float:
+        return (self.after / self.before - 1) * 100 if self.before else 0.0
+
+
+def what_if(docs: dict, add: list[str] | None = None, remove: list[str] | None = None,
+            drop_slot: str | None = None, now: datetime | None = None, set_table: dict | None = None) -> WhatIf:
+    """Best-preset combat power before and after adding / removing option lines.
+
+    `drop_slot` removes the item in that equipment slot (e.g. "모자") from every
+    equipment preset first, so `add` can describe its replacement. Set effects of
+    the dropped item are not removed (the table would need the new item's set)."""
+    model = _build_model(docs, now, set_table)
+    if isinstance(model, PresetPower):
+        return WhatIf(False, model.reason)
+    cal = _calibrate(model)
+    if cal is None:
+        return WhatIf(False, "장비 정보가 비어 있어 계산할 수 없습니다.")
+    calibration, _ = cal
+    before_combo, before_value = model.best()
+    extra = _merge(effect_sheet(add), _negate(effect_sheet(remove)))
+    item_extra, removed = {}, []
+    if drop_slot:
+        for preset, items in model.item_lists.items():
+            hit = [i for i in items if (i.get("item_equipment_slot") or "") == drop_slot]
+            if hit:
+                removed.extend(i.get("item_name") for i in hit if preset == before_combo["item"])
+                item_extra[preset] = _negate(_merge(*(_merge(_item_sheet(i), _weapon_normalisation(i, model.cls))
+                                                      for i in hit)))
+    after_combo, after_value = model.best(extra, item_extra)
+    return WhatIf(
+        True, before=int(before_value * calibration), after=int(after_value * calibration),
+        before_presets=before_combo, after_presets=after_combo, removed_items=removed,
+    )
+
+
+# Option increments compared in the conversion table: label, how to apply, size.
+_EQUIVALENT_ROWS = (
+    ("공격력(마력) +1", "power", 1),
+    ("공격력(마력) +1%", "power_pct", 1),
+    ("주스탯 +1%", "main_pct", 1),
+    ("올스탯 +1%", "all_pct", 1),
+    ("보스 몬스터 데미지 +1%", "boss", 1),
+    ("데미지 +1%", "dmg", 1),
+    ("크리티컬 데미지 +1%", "cd", 1),
+    ("최종 데미지 +1%", "fd", 1),
+)
+
+
+def _bump(sheet: Sheet, cls: str, kind: str, size: float) -> Sheet:
+    s = Sheet()
+    mains = [m for m in _JOB_STATS[cls][0] if m in STATS]
+    if kind in ("main", "main_flat"):
+        if cls == DEMON_AVENGER:
+            if kind == "main":
+                s.hp_fixed += size
+            else:
+                s.hp_rest += size
+        for m in mains:
+            (s.nop if kind == "main" else s.flat)[m] += size
+    elif kind == "power":
+        if cls in _MAGIC_CLASSES:
+            s.mag += size
+        else:
+            s.att += size
+    elif kind == "power_pct":
+        if cls in _MAGIC_CLASSES:
+            s.mag_pct += size
+        else:
+            s.att_pct += size
+    elif kind == "main_pct":
+        if cls == DEMON_AVENGER:
+            s.hp_pct += size
+        for m in mains:
+            s.pct[m] += size
+    elif kind == "all_pct":
+        for m in STATS:
+            s.pct[m] += size
+        if cls == DEMON_AVENGER:
+            s.hp_pct += 0  # all stat % does not raise HP
+    else:
+        setattr(s, kind, getattr(s, kind) + size)
+    return s
+
+
+def stat_equivalents(docs: dict, now: datetime | None = None, set_table: dict | None = None) -> dict:
+    """How much main stat each option is worth for this character's best preset.
+
+    Returns {"unit": "DEX", "rows": [(label, fixed main stat, %-scaled main stat, % combat power)]}.
+    "Fixed" main stat is not scaled by stat % (symbols, union); "%-scaled" is the kind
+    on equipment that stat % multiplies. Xenon's unit is each of STR/DEX/LUK;
+    Demon Avenger's is max HP."""
+    model = _build_model(docs, now, set_table)
+    if isinstance(model, PresetPower):
+        return {"supported": False, "reason": model.reason}
+    combo, base = model.best()
+    if base <= 0:
+        return {"supported": False, "reason": "장비 정보가 비어 있어 계산할 수 없습니다."}
+    cls = model.cls
+    step = 1000 if cls == DEMON_AVENGER else 100
+    sheet = model.sheet(combo)
+    def gain(kind, size):
+        return combat_power(_merge(sheet, _bump(sheet, cls, kind, size)), cls, model.level) - base
+
+    per_fixed = gain("main", step) / step
+    per_flat = gain("main_flat", step) / step
+    rows = []
+    for label, kind, size in _EQUIVALENT_ROWS:
+        if cls == XENON and kind == "main_pct":
+            continue  # Xenon has no single main stat; 올스탯 % covers it
+        g = gain(kind, size)
+        rows.append((label, g / per_fixed if per_fixed > 0 else 0.0,
+                     g / per_flat if per_flat > 0 else 0.0, g / base * 100))
+    unit = {XENON: "STR·DEX·LUK 각각", DEMON_AVENGER: "최대 HP"}.get(cls, _JOB_STATS[cls][0][0])
+    return {"supported": True, "unit": unit, "rows": rows, "presets": combo}
+
+
+def growth_summary(now_docs: dict, past_docs: dict, now: datetime | None = None,
+                   set_table: dict | None = None) -> dict:
+    """Best-preset combat power and a few progress markers at two dates."""
+    def snap(docs):
+        stat = {r["stat_name"]: r["stat_value"] for r in (docs.get("character/stat") or {}).get("final_stat") or []}
+        basic = docs.get("character/basic") or {}
+        power = best_preset_power(docs, now, set_table)
+        return {
+            "date": (basic.get("date") or "")[:10],
+            "level": int(_num(basic.get("character_level"))),
+            "exp_rate": basic.get("character_exp_rate"),
+            "reported": int(_num(stat.get("전투력"))),
+            "best": power.best if power.supported else 0,
+            "star_force": int(_num(stat.get("스타포스"))),
+            "arcane": int(_num(stat.get("아케인포스"))),
+            "authentic": int(_num(stat.get("어센틱포스"))),
+        }
+    return {"now": snap(now_docs), "past": snap(past_docs)}
 
 
 def _merge(*sheets: Sheet) -> Sheet:

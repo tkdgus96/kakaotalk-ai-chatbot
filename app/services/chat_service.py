@@ -27,6 +27,9 @@ from app.services.summary_service import handle_summary_command
 from app.services.feedback_service import maybe_log_correction
 from app.services.ops_service import ToolUsageCallback, record_event
 from app.services.report_service import handle_report_command
+from app.services import plan_detect
+from app.services.dutch_pay import handle_dutch_command
+from app.services.maple_watch import handle_maple_command
 
 
 async def flush_buffer(room_id: int):
@@ -83,7 +86,13 @@ def _help_text() -> str:
         "• 게임 랭킹: !기록 / !단어기록 / !챌린지기록 / !내기록 (기간: 주/월/오늘)\n"
         "• 보스: !보스도움\n"
         "• 운영 리포트(관리자): !리포트 [오늘|주간|N일]\n"
-        "• 반복/예약 알림: 그냥 '매일 아침 8시에 날씨 알려줘', '매주 월요일 9시에 ~' 처럼 말하면 등록돼"
+        "• 반복/예약 알림: 그냥 '매일 아침 8시에 날씨 알려줘', '매주 월요일 9시에 ~' 처럼 말하면 등록돼\n"
+        "• 조건 알림: '!삼성전자 20만원 넘으면 알려줘', '!내일 비 오면 아침에 알려줘'\n"
+        "• 약속 감지: !약속감지 켜기 (대화 속 약속에 리마인더를 제안)\n"
+        "• 더치페이: 영수증 올리고 '!4명이서 나눠줘' / !더치목록 / !더치완료 [번호] [이름]\n"
+        "• 심층 조사: '!~ 자세히 조사해서 정리해줘' (몇 분 뒤 결과를 올려줘)\n"
+        "• 메이플: !메이플알림 켜기 / !메이플이벤트 / 스펙업 비교·환산표·성장·길드 순위는 그냥 물어봐\n"
+        "• 내 보스 현황: !내보스 (처음엔 본인 넥슨 API 키 등록 링크를 보내줘) / !내보스 키삭제"
     )
 
 
@@ -131,6 +140,13 @@ async def handle_chat(data: KakaoMsg):
             answer = await handle_summary_command(data.room_id, parsed.name, parsed.args)
         if answer is None:
             answer = await handle_report_command(data.room_id, data.sender, parsed.name, parsed.args)
+        if answer is None and data.room_id in settings.allowed_rooms:
+            # Features that post on their own stay limited to allowed rooms.
+            answer = await handle_maple_command(data.room_id, data.sender, parsed.name, parsed.args, data.sender_id)
+            if answer is None:
+                answer = plan_detect.handle_plan_command(data.room_id, parsed.name, parsed.args)
+            if answer is None:
+                answer = handle_dutch_command(data.room_id, data.sender, parsed.name, parsed.args)
         if answer is None and parsed.name == "!도움말":
             answer = _help_text()
         if answer is not None:
@@ -164,6 +180,12 @@ async def handle_chat(data: KakaoMsg):
 
     quoted_context = _format_quote(data)
 
+    # "응" in reply to a "[약속 알림 #N]" suggestion registers it without the LLM.
+    if data.quoted_text:
+        accepted = await asyncio.to_thread(plan_detect.accept, data.room_id, data.quoted_text, data.msg)
+        if accepted:
+            return {"answer": accepted}
+
     if not data.is_command:
         entry = f"[{data.sender}]: {data.msg}"
         if quoted_context:
@@ -171,7 +193,8 @@ async def handle_chat(data: KakaoMsg):
         message_buffers[data.room_id].append(entry)
         if len(message_buffers[data.room_id]) >= settings.buffer_size:
             await flush_buffer(data.room_id)
-        return {"answer": ""}
+        suggestion = await plan_detect.maybe_suggest(data.room_id, data.sender, data.msg)
+        return {"answer": suggestion or ""}
 
     # Per-room chat throttle: protect against spam-driven LLM cost.
     if not allow_chat(data.room_id, settings.chat_per_min_limit):

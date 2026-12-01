@@ -244,6 +244,82 @@ CREATE TABLE IF NOT EXISTS chat_summary_cache (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (room_id, date_label, query_key)
 );
+
+-- Rooms that opted into a feature: maple_notice, maple_event, plan_detect.
+CREATE TABLE IF NOT EXISTS room_feature (
+  room_id INTEGER NOT NULL,
+  feature TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (room_id, feature)
+);
+
+-- "삼성전자 7만 원 넘으면 알려줘", "비 오면 아침에 알려줘".
+CREATE TABLE IF NOT EXISTS condition_alert (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_id INTEGER NOT NULL,
+  created_by TEXT NOT NULL,
+  kind TEXT NOT NULL,              -- stock | rain
+  target TEXT NOT NULL,            -- resolved stock symbol, or city
+  label TEXT NOT NULL,             -- what the user called it
+  comparison TEXT NOT NULL DEFAULT '',  -- >= | <= (stock)
+  threshold REAL,
+  check_hour INTEGER,              -- rain: KST hour to check
+  repeat INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'ACTIVE',  -- ACTIVE | FIRED | CANCELLED | EXPIRED
+  last_checked_at TEXT,
+  last_value REAL,
+  fired_at TEXT,
+  expires_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_condition_alert_status ON condition_alert(status, kind);
+
+-- Split bills (receipt photo or a given total).
+CREATE TABLE IF NOT EXISTS dutch_pay (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  room_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  total INTEGER NOT NULL,
+  payer TEXT NOT NULL,
+  members TEXT NOT NULL,           -- JSON list of names
+  per_person INTEGER NOT NULL,
+  paid TEXT NOT NULL DEFAULT '[]', -- JSON list of names who settled
+  status TEXT NOT NULL DEFAULT 'OPEN',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- Personal Nexon API keys (encrypted) for account-only APIs such as the scheduler.
+CREATE TABLE IF NOT EXISTS maple_api_key (
+  user_key TEXT PRIMARY KEY,       -- "id:<kakao user_id>" or "name:<room>:<name>"
+  display_name TEXT NOT NULL,
+  key_enc TEXT NOT NULL,
+  character_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+-- One-time links to the key registration page.
+CREATE TABLE IF NOT EXISTS maple_key_link (
+  token TEXT PRIMARY KEY,
+  user_key TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  room_id INTEGER NOT NULL,
+  expires_at TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  used_at TEXT
+);
+
+-- Best-preset combat power per character and day (guild ranking cache).
+CREATE TABLE IF NOT EXISTS maple_power_cache (
+  character_name TEXT NOT NULL,
+  date TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (character_name, date)
+);
 """
         )
         # Migrations for pre-existing DBs (ADD COLUMN is a no-op error if present).

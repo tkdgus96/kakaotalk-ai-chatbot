@@ -14,7 +14,22 @@ from app.tools.schedule import (
 from app.tools.units import convert_unit
 from app.tools.wikipedia import wikipedia_lookup
 from app.tools.finance_research import compare_stocks, get_stock_news, get_stock_snapshot, summarize_korean_stock_market
-from app.tools.maplestory import lookup_maplestory_character
+from app.tools.condition_alert import (
+    cancel_condition_alert,
+    create_price_alert,
+    create_rain_alert,
+    list_condition_alerts,
+)
+from app.tools.deep_research import start_deep_research
+from app.tools.dutch_pay import split_bill
+from app.tools.maplestory import (
+    get_maple_events,
+    lookup_maplestory_character,
+    maple_growth,
+    maple_guild_ranking,
+    maple_spec_whatif,
+    maple_stat_equivalents,
+)
 from app.tools.memory import forget_user_memory, get_user_memory, remember_user_fact
 from app.tools.meso import get_maple_meso_price
 from app.tools.reminder import cancel_reminder, create_reminder, list_reminders
@@ -59,6 +74,17 @@ tools = [
     schedule_recurring_reminder,
     list_recurring_reminders,
     cancel_recurring_reminder,
+    maple_spec_whatif,
+    maple_stat_equivalents,
+    maple_growth,
+    maple_guild_ranking,
+    get_maple_events,
+    create_price_alert,
+    create_rain_alert,
+    list_condition_alerts,
+    cancel_condition_alert,
+    split_bill,
+    start_deep_research,
 ]
 llm_with_tools = llm.bind_tools(tools)
 
@@ -97,6 +123,17 @@ __all__ = [
     "schedule_recurring_reminder",
     "list_recurring_reminders",
     "cancel_recurring_reminder",
+    "maple_spec_whatif",
+    "maple_stat_equivalents",
+    "maple_growth",
+    "maple_guild_ranking",
+    "get_maple_events",
+    "create_price_alert",
+    "create_rain_alert",
+    "list_condition_alerts",
+    "cancel_condition_alert",
+    "split_bill",
+    "start_deep_research",
     "tools",
     "llm_with_tools",
 ]

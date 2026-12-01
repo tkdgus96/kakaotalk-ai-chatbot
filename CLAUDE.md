@@ -54,12 +54,29 @@ Request flow (`app/services/chat_service.py:handle_chat`):
 LangGraph nodes:
 - **retrieve** — loads memory for the room/sender: semantic search over `context_summary` docs (Chroma), keyword recall over raw turns (SQLite FTS5), all user facts by key (Chroma metadata `.get`), and the room persona.
 - **chat** — the chat model (`CHAT_MODEL`, default gpt-4o; optional `LLM_FALLBACK_MODEL`) with the system prompt (`app/prompts.py`, A/B tone variants) + injected memory + the replied-to message (`quoted_context`, KakaoTalk 답장), bound to tools.
-- **tools** — 34 tools registered in `app/tools/__init__.py`: search (`naver_search`, `web_search` grounded via OpenAI Responses → Tavily), weather, stocks/finance, MapleStory, chat-history recall, URL reading/research, memory, one-shot + recurring reminders, image generate/analyze, calculator/wikipedia/currency/units/date.
+- **tools** — 45 tools registered in `app/tools/__init__.py`: search (`naver_search`, `web_search` grounded via OpenAI Responses → Tavily), weather, stocks/finance, MapleStory (character lookup with best-preset combat power, spec what-if, stat conversion table, growth, guild ranking, events), chat-history recall, URL reading/research, background deep research, memory, one-shot + recurring reminders, condition alerts (stock price, rain), bill splitting, image generate/analyze, calculator/wikipedia/currency/units/date.
 - **store** — extracts persistent per-user facts (`FACT_MODEL`, default gpt-4o-mini) into the `user_profile` Chroma collection. Raw turns are **not** embedded.
 
 Per-turn telemetry (`app/services/ops_service.py`): turn latency and every tool call (latency, hard/soft failure) go to the SQLite `ops_event` table via a LangChain callback attached in `handle_chat`. `app/services/report_service.py` aggregates it with `llm_usage`/`feedback_log`/`audit_log` into the ops report (`!리포트`, scheduled daily/weekly from the health monitor; email + KakaoTalk self-chat).
 
 The same graph backs both the webhook and the `langgraph dev` UI.
+
+Backstops in the chat node: a notification request answered without a tool ("알려줄게") is retried with a required tool call, and fresh-fact questions answered from memory are retried with a tool. Both skip once a tool already answered in the turn (`_already_forced`), otherwise the tool would run twice.
+
+### Self-acting features (`app/services/watchers.py`)
+
+`FeatureWatcher` (started in `app/__init__.py`, `ENABLE_FEATURE_WATCHER`) runs every minute and posts through `bot_outbox`:
+- MapleStory notices/updates/events every 10 min and events ending within 3 days at 10:00, to rooms that ran `!메이플알림 켜기` (`app/services/maple_watch.py`; per-room switches in `room_feature`, `app/services/room_features.py`).
+- The owner's weekly bosses on Wednesday 21:00 to `REPORT_CHAT_ID`.
+
+`!내보스` (scheduler API answers only for the API key's own account): users register their own Nexon key through a one-time link (`/maple/key/{token}`, 10 min, `app/services/maple_keys.py`). The key is checked against `character/list`, Fernet-encrypted with `MAPLE_KEY_SECRET` and tied to the KakaoTalk user id; `!내보스 키삭제` removes it. Links are only issued when `PUBLIC_BASE_URL` is https (`MAPLE_KEY_ALLOW_HTTP` for local tests). Admins without a personal key fall back to the bot's key. Nexon's OpenID login ("게임 데이터 활용 로그인") would replace only the page, but it is limited to designated partner services.
+- Condition alerts (`condition_alert`, `app/services/condition_alerts.py`): stock prices every 5 min, rain at each alert's hour. Checked by code, no LLM.
+
+Plan detection (`app/services/plan_detect.py`, `!약속감지 켜기`): plan-like messages (regex prefilter, then the light model extracts the date expression; the date itself is resolved by `app/tools/reminder.py:_parse_when`) get a "[약속 알림 #N]" suggestion; replying "응" to it registers the reminder in `handle_chat` without the LLM.
+
+### MapleStory combat power (`app/services/maple_power.py`)
+
+Rebuilds the stat sheet from ~17 Nexon documents per character and evaluates every equipment/hyper/ability/union preset combination; the result is calibrated against Nexon's value for the worn presets. Weapon attack is normalised to the same-tier bow (star force rule for stars 1-15). Set membership for other presets comes from `app/assets/maple_sets.json`. Event buffs are detected from grade-0 skill text; only class skills are listed (`_CLASS_SKILLS`). Xenon and Demon Avenger have their own stat formulas and class constants.
 
 ### Memory model
 
