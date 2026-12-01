@@ -114,7 +114,20 @@ _SITE_HEADERS = {"Cache-Control": "public, max-age=60", "X-Frame-Options": "DENY
 async def site_home():
     from app.services import site
 
-    return HTMLResponse(site.render_home(), headers=_SITE_HEADERS)
+    avatar = None if site.has_image("hero.png") else await site.character_avatar()
+    return HTMLResponse(site.render_home(avatar), headers=_SITE_HEADERS)
+
+
+@router.get("/site/{name}")
+async def site_image(name: str):
+    from fastapi.responses import FileResponse
+
+    from app.services import site
+
+    path = site.image_path(name)
+    if not path:
+        raise HTTPException(status_code=404)
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/commands", response_class=HTMLResponse)

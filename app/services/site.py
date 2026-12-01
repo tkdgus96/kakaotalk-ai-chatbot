@@ -11,10 +11,55 @@ from __future__ import annotations
 import html
 from datetime import datetime
 
+import time
+from pathlib import Path
+
 from app.boss.db import get_conn, init_schema
 from app.boss.utils.week import now_kst
+from app.config import settings
 
 BOT_NAME = "온반봇"
+SITE_URL = "https://onbanbot.com"
+# Character shown on the site when no generated hero image is present.
+SITE_CHARACTER = "온반"
+
+# Optional generated images (app/assets/site/*.png), served at /site/<name>.
+ASSET_DIR = Path(__file__).resolve().parent.parent / "assets" / "site"
+SITE_IMAGES = ("hero.png", "logo.png", "og.png", "feature-chat.png", "feature-maple.png",
+               "feature-alarm.png", "feature-life.png")
+_FEATURE_IMAGES = ("feature-chat.png", "feature-maple.png", "feature-alarm.png", "feature-life.png")
+_AVATAR_TTL = 3600
+_avatar_cache: dict[str, tuple[float, dict]] = {}
+
+
+def has_image(name: str) -> bool:
+    return name in SITE_IMAGES and (ASSET_DIR / name).is_file()
+
+
+def image_path(name: str) -> Path | None:
+    return ASSET_DIR / name if has_image(name) else None
+
+
+async def character_avatar(name: str = SITE_CHARACTER) -> dict | None:
+    """{"name", "class", "level", "image"} from the Nexon API, cached for an hour."""
+    cached = _avatar_cache.get(name)
+    if cached and time.monotonic() - cached[0] < _AVATAR_TTL:
+        return cached[1]
+    if not settings.nexon_api_key:
+        return None
+    from app.tools.maplestory import nexon_get
+
+    try:
+        ocid = (await nexon_get("id", character_name=name)).get("ocid")
+        basic = await nexon_get("character/basic", ocid=ocid) if ocid else {}
+    except Exception:
+        return cached[1] if cached else None
+    if not basic.get("character_image"):
+        return cached[1] if cached else None
+    info = {"name": basic.get("character_name") or name, "class": basic.get("character_class"),
+            "level": basic.get("character_level"), "image": basic["character_image"]}
+    _avatar_cache[name] = (time.monotonic(), info)
+    return info
 CATEGORIES = ("공지", "업데이트")
 SITE_COMMANDS = {"!공지등록", "!공지삭제", "!공지목록"}
 
@@ -152,8 +197,8 @@ COMMAND_GROUPS = (
 # --------------------------------------------------------------------- pages
 
 _CSS = """
-:root{--bg:#f7f8fa;--card:#fff;--text:#1d2129;--muted:#6b7280;--line:#e5e7eb;--accent:#ff7a2f;--accent-soft:#fff1e8;--ok:#16a34a}
-@media (prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#171a21;--text:#e8eaed;--muted:#9aa0a6;--line:#2a2f3a;--accent:#ff8d4d;--accent-soft:#2a1c14;--ok:#4ade80}}
+:root{--bg:#fbf8fa;--card:#fff;--text:#1f1a22;--muted:#6f6672;--line:#efe6ec;--accent:#ec4f93;--accent-2:#ffb3d1;--accent-soft:#ffeef6;--ok:#16a34a}
+@media (prefers-color-scheme:dark){:root{--bg:#110e13;--card:#1b161e;--text:#f1eaf0;--muted:#a49aa6;--line:#2d2531;--accent:#ff6fac;--accent-2:#ff9cc6;--accent-soft:#2c1724;--ok:#4ade80}}
 *{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard","Segoe UI",sans-serif;line-height:1.6}
 a{color:inherit;text-decoration:none}
@@ -161,10 +206,25 @@ a{color:inherit;text-decoration:none}
 header{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 header .wrap{display:flex;align-items:center;gap:20px;height:56px}
 .logo{font-weight:800;font-size:18px;display:flex;align-items:center;gap:8px}
-.logo i{width:26px;height:26px;border-radius:8px;background:var(--accent);display:inline-block}
+.logo i{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,var(--accent-2),var(--accent));display:inline-block}
+.logo img{width:28px;height:28px;border-radius:8px;object-fit:cover}
 nav{display:flex;gap:16px;margin-left:auto;font-size:15px;color:var(--muted)}
 nav a.on,nav a:hover{color:var(--text)}
-.hero{padding:72px 0 48px}
+.hero{padding:64px 0 40px;display:grid;grid-template-columns:1.25fr 1fr;gap:24px;align-items:center}
+.hero-art{position:relative;aspect-ratio:1/1;border-radius:28px;display:grid;place-items:center;overflow:hidden;
+background:radial-gradient(circle at 50% 40%,var(--accent-soft),transparent 70%),linear-gradient(160deg,var(--accent-soft),transparent)}
+.hero-art img.avatar{width:62%;image-rendering:pixelated;filter:drop-shadow(0 12px 18px rgba(236,79,147,.25))}
+.hero-art .tag{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);font-size:12px;color:var(--muted);
+background:var(--card);border:1px solid var(--line);padding:4px 10px;border-radius:999px;white-space:nowrap}
+.banner{display:flex;align-items:center;position:relative;margin:28px 0 36px;padding:0;border-radius:28px;aspect-ratio:2/1;
+background:linear-gradient(180deg,#221a45,#4a2457 70%,#8a3b78)}
+.banner .hero-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:right center;border-radius:inherit}
+.banner .hero-text{position:relative;padding:34px 24px 34px 48px;max-width:54%;color:#fff}
+.hero.banner h1{font-size:44px;margin-bottom:12px}.hero.banner p{font-size:17px;margin-bottom:24px;max-width:400px}
+.hero.banner{padding:0}
+.banner h1{color:#fff;text-shadow:0 2px 16px rgba(20,10,40,.45)}.banner h1 b{color:#ff8cc0}
+.banner p{color:rgba(255,255,255,.82)}
+.banner .btn:not(.main){background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.28);color:#fff}
 .hero h1{font-size:clamp(30px,6vw,48px);line-height:1.2;margin:0 0 14px;letter-spacing:-0.02em}
 .hero h1 b{color:var(--accent)}
 .hero p{color:var(--muted);font-size:clamp(16px,2.4vw,19px);margin:0 0 28px;max-width:640px}
@@ -173,6 +233,7 @@ nav a.on,nav a:hover{color:var(--text)}
 .btn.main{background:var(--accent);border-color:var(--accent);color:#fff}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:8px 0 56px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.card img{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;margin:-4px 0 12px;filter:drop-shadow(0 8px 14px rgba(236,79,147,.18))}
 .card h3{margin:0 0 6px;font-size:17px}.card p{margin:0;color:var(--muted);font-size:15px}
 .howto{background:var(--accent-soft);border-radius:14px;padding:22px;margin-bottom:56px}
 .howto h2{margin:0 0 8px;font-size:20px}.howto p{margin:4px 0;color:var(--text)}
@@ -195,20 +256,37 @@ h2.section{font-size:22px;margin:0 0 14px}
 .empty{color:var(--muted);padding:24px 0}
 footer{border-top:1px solid var(--line);padding:28px 0 40px;color:var(--muted);font-size:13px}
 footer p{margin:3px 0}
-@media (max-width:520px){nav{gap:12px;font-size:14px}.hero{padding:48px 0 32px}.cmd code{white-space:normal}
+@media (max-width:760px){.hero{grid-template-columns:1fr}.hero-art{max-width:320px;width:100%;margin:0 auto;order:-1}}
+@media (max-width:900px){.banner{display:block;aspect-ratio:auto;margin-top:16px}.hero.banner h1{font-size:clamp(28px,6vw,38px)}.banner .hero-bg{position:static;display:block;aspect-ratio:16/9;height:auto;border-radius:28px 28px 0 0}
+.banner .hero-text{max-width:none;padding:22px 20px 28px}}
+@media (max-width:600px){.banner .hero-bg{aspect-ratio:4/3;object-position:right center}}
+@media (max-width:520px){nav{gap:12px;font-size:14px}.hero{padding:32px 0 24px}.cmd code{white-space:normal}
 .cmd span{min-width:0;flex-basis:100%}.howto code{display:inline-block;margin-bottom:2px}}
 """
 
 
-def _layout(title: str, active: str, body: str) -> str:
+_FAVICON_SVG = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E"
+                "%3Crect width='32' height='32' rx='8' fill='%23ec4f93'/%3E%3C/svg%3E")
+
+
+def _layout(title: str, active: str, body: str, path: str = "/", og_image: str | None = None) -> str:
     def link(href, label, key):
         return f'<a href="{href}" class="{"on" if active == key else ""}">{label}</a>'
 
+    desc = f"카카오톡 단톡방에서 쓰는 AI 봇, {BOT_NAME}. 대화, 알림, 메이플스토리 전투력 계산까지."
+    icon = "/site/logo.png" if has_image("logo.png") else _FAVICON_SVG
+    og = f"{SITE_URL}/site/og.png" if has_image("og.png") else og_image
+    og_tags = (f'<meta property="og:type" content="website"><meta property="og:site_name" content="{BOT_NAME}">'
+               f'<meta property="og:title" content="{html.escape(title)}"><meta property="og:description" content="{desc}">'
+               f'<meta property="og:url" content="{SITE_URL}{path}">'
+               + (f'<meta property="og:image" content="{html.escape(og)}">' if og else ""))
+    logo = '<img src="/site/logo.png" alt="">' if has_image("logo.png") else "<i></i>"
+
     return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)}</title>
-<meta name="description" content="카카오톡 단톡방에서 쓰는 AI 봇, {BOT_NAME}. 대화, 알림, 메이플스토리 전투력 계산까지.">
+<meta name="description" content="{desc}"><link rel="icon" href="{icon}">{og_tags}
 <style>{_CSS}</style></head><body>
-<header><div class="wrap"><a class="logo" href="/"><i></i>{BOT_NAME}</a>
+<header><div class="wrap"><a class="logo" href="/">{logo}{BOT_NAME}</a>
 <nav>{link("/commands", "명령어", "commands")}{link("/notices", "공지 및 상태", "notices")}</nav></div></header>
 <main class="wrap">{body}</main>
 <footer><div class="wrap">
@@ -233,14 +311,35 @@ def _notice_html(n: dict) -> str:
             f'<time>{_fmt_date(n["created_at"])}</time></div><h3>{html.escape(n["title"])}</h3>{body}</article>')
 
 
-def render_home() -> str:
-    cards = "".join(f'<div class="card"><h3>{t}</h3><p>{d}</p></div>' for t, d in FEATURES)
+def _hero_art(avatar: dict | None) -> str:
+    if avatar:
+        label = f"{html.escape(avatar['name'])} · {html.escape(str(avatar.get('class') or ''))} Lv.{avatar.get('level')}"
+        return (f'<div class="hero-art"><img class="avatar" src="{html.escape(avatar["image"])}" alt="{html.escape(avatar["name"])}">'
+                f'<span class="tag">{label}</span></div>')
+    return '<div class="hero-art"></div>'
+
+
+def render_home(avatar: dict | None = None) -> str:
+    def card(i, title, desc):
+        img = f'<img src="/site/{_FEATURE_IMAGES[i]}" alt="">' if has_image(_FEATURE_IMAGES[i]) else ""
+        return f'<div class="card">{img}<h3>{title}</h3><p>{desc}</p></div>'
+
+    intro = (f'<h1>단톡방에서 바로 쓰는<br><b>AI 비서, {BOT_NAME}</b></h1>\n'
+             '<p>대화를 기억하고, 필요한 순간에 알려주고, 메이플스토리 전투력까지 계산해요. '
+             '카카오톡 단톡방에서 메시지 앞에 !만 붙이면 돼요.</p>\n'
+             '<div class="btns"><a class="btn main" href="/commands">명령어 보기</a>'
+             '<a class="btn" href="/notices">공지 및 상태</a></div>')
+    if has_image("hero.png"):
+        # The generated hero leaves its left side empty for the headline.
+        hero = (f'<section class="hero banner"><img class="hero-bg" src="/site/hero.png" alt="{SITE_CHARACTER}">'
+                f'<div class="hero-text">{intro}</div></section>')
+    else:
+        hero = f'<section class="hero"><div>{intro}</div>{_hero_art(avatar)}</section>'
+    cards = "".join(card(i, t, d) for i, (t, d) in enumerate(FEATURES))
     latest = list_notices(limit=3)
     latest_html = "".join(_notice_html(n) for n in latest) or '<p class="empty">아직 올라온 공지가 없어요.</p>'
     body = f"""
-<section class="hero"><h1>단톡방에서 바로 쓰는<br><b>AI 비서, {BOT_NAME}</b></h1>
-<p>대화를 기억하고, 필요한 순간에 알려주고, 메이플스토리 전투력까지 계산해요. 카카오톡 단톡방에서 메시지 앞에 !만 붙이면 돼요.</p>
-<div class="btns"><a class="btn main" href="/commands">명령어 보기</a><a class="btn" href="/notices">공지 및 상태</a></div></section>
+{hero}
 <div class="grid">{cards}</div>
 <section class="howto"><h2>이렇게 써요</h2>
 <p><code>!오늘 서울 날씨 어때?</code> 메시지 앞에 !를 붙이면 봇이 답해요.</p>
@@ -248,7 +347,7 @@ def render_home() -> str:
 <p>봇 메시지에 답장하면 !없이도 이어서 물어볼 수 있어요.</p></section>
 <h2 class="section">최근 공지</h2>{latest_html}<p><a class="btn" href="/notices">공지 전체 보기</a></p>
 """
-    return _layout(f"{BOT_NAME}: 단톡방 AI 비서", "home", body)
+    return _layout(f"{BOT_NAME}: 단톡방 AI 비서", "home", body, "/", (avatar or {}).get("image"))
 
 
 def render_commands() -> str:
@@ -260,7 +359,7 @@ def render_commands() -> str:
     total = sum(len(rows) for _, rows in COMMAND_GROUPS)
     body = (f'<section class="page"><h1>명령어</h1><p class="sub">{total}개 기능. '
             f'예시처럼 자연스럽게 말해도 알아들어요.</p>{"".join(groups)}</section>')
-    return _layout(f"{BOT_NAME}: 명령어", "commands", body)
+    return _layout(f"{BOT_NAME}: 명령어", "commands", body, "/commands")
 
 
 def render_notices(category: str | None, health: dict | None) -> str:
@@ -284,4 +383,4 @@ def render_notices(category: str | None, health: dict | None) -> str:
     items = "".join(_notice_html(n) for n in rows) or '<p class="empty">아직 올라온 공지가 없어요.</p>'
     body = (f'<section class="page"><h1>공지 및 상태</h1><p class="sub">봇 운영 상태와 공지, 업데이트 소식이에요.</p>'
             f'<div class="status">{status}</div><div class="tabs">{tabs}</div>{items}</section>')
-    return _layout(f"{BOT_NAME}: 공지 및 상태", "notices", body)
+    return _layout(f"{BOT_NAME}: 공지 및 상태", "notices", body, "/notices")
