@@ -66,13 +66,18 @@ Backstops in the chat node: a notification request answered without a tool ("알
 ### Self-acting features (`app/services/watchers.py`)
 
 `FeatureWatcher` (started in `app/__init__.py`, `ENABLE_FEATURE_WATCHER`) runs every minute and posts through `bot_outbox`:
-- MapleStory notices/updates/events every 10 min and events ending within 3 days at 10:00, to rooms that ran `!메이플알림 켜기` (`app/services/maple_watch.py`; per-room switches in `room_feature`, `app/services/room_features.py`).
+- MapleStory notices every 10 min and events ending within 3 days at 10:00 (`app/services/maple_watch.py`; per-room switches in `room_feature`, `app/services/room_features.py`). `!메이플알림 켜기` sends only important ones (`is_important`: every update note, with a light-model summary of big ones; Sunday Maple; client patch, emergency or extended maintenance; showcases); `!메이플알림 전체` sends every notice.
+- Bot patch notes (`app/services/patch_notes.py`): after a deploy has been up 30 min (not 22:00 to 10:00), commits since the last announced sha are turned into member-facing notes by the light model and posted to `!패치노트 켜기` rooms and the website notices. `[no patch note]` in a commit message skips it.
 - The owner's weekly bosses on Wednesday 21:00 to `REPORT_CHAT_ID`.
 
 `!내보스` (scheduler API answers only for the API key's own account): users register their own Nexon key through a one-time link (`/maple/key/{token}`, 10 min, `app/services/maple_keys.py`). The key is checked against `character/list`, Fernet-encrypted with `MAPLE_KEY_SECRET` and tied to the KakaoTalk user id; `!내보스 키삭제` removes it. Links are only issued when `PUBLIC_BASE_URL` is https (`MAPLE_KEY_ALLOW_HTTP` for local tests). Admins without a personal key fall back to the bot's key. Nexon's OpenID login ("게임 데이터 활용 로그인") would replace only the page, but it is limited to designated partner services.
 - Condition alerts (`condition_alert`, `app/services/condition_alerts.py`): stock prices every 5 min, rain at each alert's hour. Checked by code, no LLM.
 
 Plan detection (`app/services/plan_detect.py`, `!약속감지 켜기`): plan-like messages (regex prefilter, then the light model extracts the date expression; the date itself is resolved by `app/tools/reminder.py:_parse_when`) get a "[약속 알림 #N]" suggestion; replying "응" to it registers the reminder in `handle_chat` without the LLM.
+
+Room approval (`app/services/room_access.py`): rooms outside `ALLOWED_ROOMS` must be approved. A visitor sends `!사용신청 [room]` from a 1:1 open chat (`BOT_OPEN_CHAT_URL`, linked from the website); the admin gets it in `REPORT_CHAT_ID` and answers `!방승인 N`, which sends a one-time code back; `!사용시작 CODE` in the target room adds it to `settings.allowed_rooms` (persisted in `approved_room`, loaded at startup). The request chat itself is never approved.
+
+`!요약` without arguments summarizes what the sender missed since their last message (matched over all `user_alias` nicknames), falling back to today when fewer than 5 messages were missed.
 
 ### Public website and tunnel
 
