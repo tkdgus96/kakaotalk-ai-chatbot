@@ -8,12 +8,12 @@ from app.services.image_service import get_recent_room_image
 
 @tool
 async def split_bill(
+    config: RunnableConfig,
     members: list[str] | None = None,
     people: int = 0,
     total: int = 0,
     payer: str = "",
     title: str = "",
-    config: RunnableConfig = None,
 ) -> str:
     """더치페이(N빵)를 계산하고 누가 보냈는지 추적합니다. 방금 올라온 영수증 사진이 있으면 합계를 읽습니다.
     "이 영수증 4명이서 나눠줘", "12만원 철수 영희 민수랑 나눠", "N빵 해줘" 같은 요청에 사용하세요.
