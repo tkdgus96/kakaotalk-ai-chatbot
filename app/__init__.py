@@ -47,6 +47,9 @@ def create_app() -> FastAPI:
         init_schema()
         init_chat_log_schema()
         seed_room_map_from_env()
+        from app.services.room_access import load_approved_rooms
+
+        load_approved_rooms()
         import asyncio
 
         app.state.scheduler_task = asyncio.create_task(scheduler.run_forever())

@@ -8,14 +8,15 @@ model. Group-chat catch-up is the single most-requested bot feature
 from __future__ import annotations
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from app.boss.utils.week import now_kst
-from app.chat_log import get_chat_log_between
+from app.chat_log import get_chat_log_between, last_message_at
 from app.config import settings
 from app.dependencies import fact_extractor_llm, logger
+from app.user_identity import get_aliases
 
 SUMMARY_COMMANDS = {"!요약", "!요약도움"}
 
@@ -27,6 +28,8 @@ _SYS = (
 )
 
 _MAX_LINES = 400
+MIN_MISSED = 5          # fewer missed lines than this: fall back to today's summary
+MISSED_MAX_AGE = timedelta(days=3)
 
 
 def _parse_period(args: list[str]) -> tuple[str, str]:
@@ -45,16 +48,62 @@ def _parse_period(args: list[str]) -> tuple[str, str]:
     return today0.isoformat(), "오늘"
 
 
-async def handle_summary_command(room_id: int, name: str, args: list[str]) -> str | None:
+def _naive(iso: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(iso).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _since_label(start: datetime, now: datetime) -> str:
+    days = (now.date() - start.date()).days
+    hm = start.strftime("%H:%M")
+    if days == 0:
+        return f"{hm} 이후 놓친"
+    if days == 1:
+        return f"어제 {hm} 이후 놓친"
+    return f"{start.month}/{start.day} {hm} 이후 놓친"
+
+
+def missed_since_last(room_id: int, sender: str | None, user_id: int | None) -> tuple[str, str] | None:
+    """(iso_start, label) from the member's last message in this room, or None
+    when they never spoke, it was over MISSED_MAX_AGE ago, or little happened since.
+    Nicknames change daily, so every alias of the user_id is matched."""
+    names = list(get_aliases(room_id, user_id)) if user_id else []
+    if sender:
+        names.append(sender)
+    last = last_message_at(room_id, names)
+    start = _naive(last) if last else None
+    if start is None:
+        return None
+    now = now_kst().replace(tzinfo=None)
+    if now - start > MISSED_MAX_AGE:
+        return None
+    lines = get_chat_log_between(room_id, last, now_kst().isoformat(), MIN_MISSED + 1)
+    if len(lines) - 1 < MIN_MISSED:  # the first line is the member's own message
+        return None
+    return last, _since_label(start, now)
+
+
+async def handle_summary_command(
+    room_id: int, name: str, args: list[str], sender: str | None = None, user_id: int | None = None
+) -> str | None:
     if name == "!요약도움":
-        return "!요약 [오늘|어제|N일|N시간] — 그 기간 대화를 요약해줘. 예: !요약, !요약 어제, !요약 3일"
+        return ("!요약: 내가 마지막으로 말한 뒤 놓친 대화를 요약해줘 (놓친 게 거의 없으면 오늘 대화).\n"
+                "!요약 [오늘|어제|N일|N시간]: 그 기간 대화를 요약해줘. 예: !요약 어제, !요약 3일")
     if name != "!요약":
         return None
-    start, label = _parse_period(args)
+    import asyncio
+
+    missed = None
+    if not args and (sender or user_id):
+        try:
+            missed = await asyncio.to_thread(missed_since_last, room_id, sender, user_id)
+        except Exception as e:
+            logger.warning("missed-summary lookup failed: %s", e)
+    start, label = missed or _parse_period(args)
     end = now_kst().isoformat()
     try:
-        import asyncio
-
         lines = await asyncio.to_thread(get_chat_log_between, room_id, start, end, 3000)
     except Exception as e:
         logger.warning("summary fetch failed: %s", e)

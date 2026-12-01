@@ -5,6 +5,7 @@
 - Owner's weekly bosses: Wednesday 21:00 KST (before the Thursday reset)
 - Stock condition alerts: every 5 minutes
 - Rain condition alerts: each alert's own hour
+- Patch notes after a deploy: checked every 10 minutes
 """
 
 from __future__ import annotations
@@ -14,11 +15,12 @@ import time
 
 from app.boss.utils.week import now_kst
 from app.dependencies import logger
-from app.services import condition_alerts, maple_watch
+from app.services import condition_alerts, maple_watch, patch_notes
 
 TICK_SECONDS = 60
 NOTICE_EVERY = 600
 STOCK_EVERY = 300
+PATCH_EVERY = 600
 EVENT_HOUR = 10
 BOSS_WEEKDAY, BOSS_HOUR = 2, 21  # Wednesday 21:00
 
@@ -60,6 +62,8 @@ class FeatureWatcher:
         if self._due("stock", STOCK_EVERY):
             await self._step("stock", condition_alerts.check_stock_alerts(now))
         await self._step("rain", condition_alerts.check_rain_alerts(now))
+        if self._due("patch", PATCH_EVERY):
+            await self._step("patch", patch_notes.maybe_announce(now))
 
     async def run_forever(self) -> None:
         self._running = True

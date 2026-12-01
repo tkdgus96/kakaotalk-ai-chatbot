@@ -363,6 +363,26 @@ def get_chat_log_between(
         return []
 
 
+def last_message_at(room_id: int, senders: list[str], before_iso: str | None = None) -> str | None:
+    """created_at of the most recent message in the room by any of `senders`
+    (a member's nicknames), optionally only before `before_iso`."""
+    names = [s for s in dict.fromkeys(senders) if s]
+    if not names or not _ensure_fts_available():
+        return None
+    marks = ",".join("?" * len(names))
+    sql = f"SELECT created_at FROM chat_log_fts WHERE room_id = ? AND sender IN ({marks})"
+    params: list = [str(room_id), *names]
+    if before_iso:
+        sql += " AND created_at < ?"
+        params.append(before_iso)
+    try:
+        with get_conn() as conn:
+            row = conn.execute(sql + " ORDER BY created_at DESC LIMIT 1", params).fetchone()
+        return str(row["created_at"]) if row and row["created_at"] else None
+    except Exception:
+        return None
+
+
 def purge_old_chat_log(retention_days: int) -> int:
     """Delete raw chat-log rows older than retention_days. Returns rows deleted.
     retention_days <= 0 keeps everything (no-op)."""

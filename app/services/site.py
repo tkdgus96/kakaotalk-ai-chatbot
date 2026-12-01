@@ -158,6 +158,7 @@ FEATURES = (
 COMMAND_GROUPS = (
     ("대화·검색", (
         ("!질문", "메시지 앞에 !를 붙이면 봇이 답해요. 봇 메시지에 답장하거나 @멘션해도 돼요."),
+        ("!요약", "내가 마지막으로 말한 뒤 놓친 대화를 요약해요."),
         ("!요약 [오늘|어제|N일]", "방 대화를 기간별로 요약해요."),
         ("!이미지 [검색어]", "웹에서 이미지를 찾아 올려요."),
         ("!그림 [설명]", "설명대로 그림을 그려요. \"!고양이 그려줘\"처럼 말해도 돼요."),
@@ -175,7 +176,8 @@ COMMAND_GROUPS = (
         ("!한 달 동안 얼마나 컸어?", "기간별 성장(전투력, 레벨, 포스)을 비교해요."),
         ("!○○ 길드 순위 (월드)", "길드원 전투력 순위를 집계해서 올려요."),
         ("!메이플이벤트", "진행 중인 이벤트와 종료일을 보여줘요."),
-        ("!메이플알림 켜기", "새 공지·업데이트·이벤트와 마감 임박 이벤트를 방에 알려줘요."),
+        ("!메이플알림 켜기", "업데이트 안내(요약), 썬데이 메이플, 패치·임시 점검 같은 중요 공지와 마감 임박 이벤트를 알려줘요."),
+        ("!메이플알림 전체", "중요 공지뿐 아니라 모든 공지와 이벤트를 알려줘요."),
         ("!내보스", "내 계정의 이번 주 남은 보스를 보여줘요. 처음엔 넥슨 API 키 등록 링크를 보내요."),
         ("!보스도움", "주간 보스 등록, 일정, 드랍, 정산 명령을 안내해요."),
     )),
@@ -185,6 +187,7 @@ COMMAND_GROUPS = (
         ("!삼성전자 20만원 넘으면 알려줘", "주가가 기준을 넘거나 내려가면 알려줘요."),
         ("!내일 비 오면 아침에 알려줘", "비 예보가 있으면 정한 시각에 알려줘요."),
         ("!약속감지 켜기", "대화에서 약속이 정해지면 리마인더를 걸지 물어봐요."),
+        ("!패치노트 켜기", "봇이 업데이트되면 바뀐 점을 정리해서 방에 올려줘요."),
     )),
     ("생활·게임", (
         ("!4명이서 나눠줘", "영수증 사진이나 금액으로 더치페이를 나누고 정산 여부를 기록해요."),
@@ -235,6 +238,13 @@ background:linear-gradient(180deg,#221a45,#4a2457 70%,#8a3b78)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
 .card img{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;margin:-4px 0 12px;filter:drop-shadow(0 8px 14px rgba(236,79,147,.18))}
 .card h3{margin:0 0 6px;font-size:17px}.card p{margin:0;color:var(--muted);font-size:15px}
+.invite{display:flex;gap:24px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;margin-bottom:56px;scroll-margin-top:72px}
+.invite h2{margin:0 0 12px;font-size:20px}.invite>div{flex:1}
+.steps{margin:0;padding:0;list-style:none;counter-reset:s}
+.steps li{counter-increment:s;display:grid;grid-template-columns:28px 1fr;column-gap:12px;padding:8px 0}
+.steps li::before{content:counter(s);grid-row:span 2;width:28px;height:28px;border-radius:50%;background:var(--accent);color:#fff;font-weight:700;display:grid;place-items:center}
+.steps b{font-size:16px}.steps span{color:var(--muted);font-size:15px}
+.invite .note{margin:10px 0 0;color:var(--muted);font-size:14px}
 .howto{background:var(--accent-soft);border-radius:14px;padding:22px;margin-bottom:56px}
 .howto h2{margin:0 0 8px;font-size:20px}.howto p{margin:4px 0;color:var(--text)}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;background:var(--accent-soft);color:var(--accent);padding:2px 6px;border-radius:6px}
@@ -287,7 +297,7 @@ def _layout(title: str, active: str, body: str, path: str = "/", og_image: str |
 <meta name="description" content="{desc}"><link rel="icon" href="{icon}">{og_tags}
 <style>{_CSS}</style></head><body>
 <header><div class="wrap"><a class="logo" href="/">{logo}{BOT_NAME}</a>
-<nav>{link("/commands", "명령어", "commands")}{link("/notices", "공지 및 상태", "notices")}</nav></div></header>
+<nav>{link("/commands", "명령어", "commands")}{link("/notices", "공지 및 상태", "notices")}{link("/#invite", "초대하기", "invite")}</nav></div></header>
 <main class="wrap">{body}</main>
 <footer><div class="wrap">
 <p>© {now_kst().year} {BOT_NAME}</p>
@@ -319,6 +329,26 @@ def _hero_art(avatar: dict | None) -> str:
     return '<div class="hero-art"></div>'
 
 
+def _invite_section() -> str:
+    url = settings.bot_open_chat_url
+    if url:
+        open_btn = (f'<a class="btn main" href="{html.escape(url)}" target="_blank" rel="noopener">'
+                    f'{BOT_NAME}과 1:1 대화 열기</a>')
+        step1 = "아래 버튼으로 카카오톡 오픈채팅을 열어요. 친구 추가는 필요 없어요."
+    else:
+        open_btn = ""
+        step1 = f"{BOT_NAME}과 1:1로 대화할 수 있는 오픈채팅 링크가 곧 여기에 올라와요."
+    return f"""<section class="invite" id="invite"><div>
+<h2>우리 단톡방에서도 써 보기</h2>
+<ol class="steps">
+<li><b>{BOT_NAME}과 1:1 대화 열기</b><span>{step1}</span></li>
+<li><b>사용 신청</b><span><code>!사용신청 우리 길드방</code> 처럼 쓰고 싶은 방을 적어 보내요. 오픈채팅방이면 링크를 적어 주세요. 신청은 관리자에게 바로 전달돼요.</span></li>
+<li><b>승인 코드로 시작</b><span>승인되면 1:1 대화로 코드를 보내 드려요. 봇이 그 방에 들어간 뒤 그 방에서 <code>!사용시작 코드</code> 를 보내면 바로 쓸 수 있어요.</span></li>
+</ol>
+{f'<p class="btns" style="margin-top:14px">{open_btn}</p>' if open_btn else ""}
+<p class="note">관리자가 승인한 방에서만 봇이 대답해요.</p></div></section>"""
+
+
 def render_home(avatar: dict | None = None) -> str:
     def card(i, title, desc):
         img = f'<img src="/site/{_FEATURE_IMAGES[i]}" alt="">' if has_image(_FEATURE_IMAGES[i]) else ""
@@ -327,8 +357,8 @@ def render_home(avatar: dict | None = None) -> str:
     intro = (f'<h1>단톡방에서 바로 쓰는<br><b>AI 비서, {BOT_NAME}</b></h1>\n'
              '<p>대화를 기억하고, 필요한 순간에 알려주고, 메이플스토리 전투력까지 계산해요. '
              '카카오톡 단톡방에서 메시지 앞에 !만 붙이면 돼요.</p>\n'
-             '<div class="btns"><a class="btn main" href="/commands">명령어 보기</a>'
-             '<a class="btn" href="/notices">공지 및 상태</a></div>')
+             '<div class="btns"><a class="btn main" href="/#invite">단톡방에 초대하기</a>'
+             '<a class="btn" href="/commands">명령어 보기</a></div>')
     if has_image("hero.png"):
         # The generated hero leaves its left side empty for the headline.
         hero = (f'<section class="hero banner"><img class="hero-bg" src="/site/hero.png" alt="{SITE_CHARACTER}">'
@@ -345,6 +375,7 @@ def render_home(avatar: dict | None = None) -> str:
 <p><code>!오늘 서울 날씨 어때?</code> 메시지 앞에 !를 붙이면 봇이 답해요.</p>
 <p><code>!내일 3시에 회의 알려줘</code> 알림은 말로 부탁하면 등록돼요.</p>
 <p>봇 메시지에 답장하면 !없이도 이어서 물어볼 수 있어요.</p></section>
+{_invite_section()}
 <h2 class="section">최근 공지</h2>{latest_html}<p><a class="btn" href="/notices">공지 전체 보기</a></p>
 """
     return _layout(f"{BOT_NAME}: 단톡방 AI 비서", "home", body, "/", (avatar or {}).get("image"))
