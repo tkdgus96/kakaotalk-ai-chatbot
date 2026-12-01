@@ -51,6 +51,7 @@ class IrisMessage:
     msg: str
     image_urls: tuple[str, ...] = ()
     quoted: QuotedMessage | None = None
+    # Stable KakaoTalk user id; `sender` is a nickname members change daily.
     user_id: int | None = None
     msg_type: int | None = None
     kind: str = "text"
@@ -234,6 +235,14 @@ def parse_iris_webhook(payload: object) -> IrisMessage | None:
     except (TypeError, ValueError):
         return None
 
+    # Optional on purpose: a missing/garbage user_id must not drop the message,
+    # it just means we fall back to nickname-keyed behaviour for this turn.
+    user_id_raw = raw.get("user_id") if raw.get("user_id") is not None else payload.get("user_id")
+    try:
+        user_id = int(str(user_id_raw))
+    except (TypeError, ValueError):
+        user_id = None
+
     msg = str(payload.get("msg") or raw.get("message") or "").strip()
     sender = str(payload.get("sender") or "").strip()
     room_name = str(payload.get("room") or "").strip()
@@ -247,7 +256,7 @@ def parse_iris_webhook(payload: object) -> IrisMessage | None:
     if kind in IGNORED_KINDS:
         return IrisMessage(
             chat_id=chat_id, room_name=room_name, sender=sender, msg="", kind=kind,
-            msg_type=msg_type, user_id=_as_int(raw.get("user_id")),
+            msg_type=msg_type, user_id=user_id,
         )
     if not text and not image_urls:
         return None
@@ -258,7 +267,7 @@ def parse_iris_webhook(payload: object) -> IrisMessage | None:
         msg=text,
         image_urls=image_urls,
         quoted=quoted,
-        user_id=_as_int(raw.get("user_id")),
+        user_id=user_id,
         msg_type=msg_type,
         kind=kind,
         sent_at=_parse_sent_at(raw.get("created_at")),
@@ -409,22 +418,41 @@ def seed_room_map_from_env() -> None:
 
 
 class IrisClient:
+    # Extra attempts (beyond the first) for send_text, with backoff. Text is the
+    # only signal a user gets that the bot is alive, and a bare "one flaky POST
+    # = silence" was part of the same retry-storm pattern this whole change
+    # exists to fix. send_image_b64 is NOT retried the same way: image payloads
+    # are base64-inlined (large) and a generation is expensive, so a doubled
+    # payload on a flaky connection costs more than it's worth — it just logs
+    # and returns False like before.
+    _SEND_TEXT_RETRY_DELAYS = (0.5, 1.0)
+
     def __init__(self, base_url: str | None = None):
         self.base_url = (base_url or settings.iris_base_url).rstrip("/")
 
     async def send_text(self, chat_id: int, message: str) -> bool:
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                res = await client.post(
-                    f"{self.base_url}/reply",
-                    json={"type": "text", "room": str(chat_id), "data": message},
+        attempts = 1 + len(self._SEND_TEXT_RETRY_DELAYS)
+        for attempt in range(attempts):
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    res = await client.post(
+                        f"{self.base_url}/reply",
+                        json={"type": "text", "room": str(chat_id), "data": message},
+                    )
+                if res.status_code == 200:
+                    return True
+                logger.warning(
+                    "iris /reply status=%s chat_id=%s attempt=%d/%d",
+                    res.status_code, chat_id, attempt + 1, attempts,
                 )
-            if res.status_code != 200:
-                logger.warning("iris /reply status=%s chat_id=%s", res.status_code, chat_id)
-            return res.status_code == 200
-        except Exception as e:
-            logger.warning("iris /reply failed chat_id=%s err=%s", chat_id, e)
-            return False
+            except Exception as e:
+                logger.warning(
+                    "iris /reply failed chat_id=%s attempt=%d/%d err=%s",
+                    chat_id, attempt + 1, attempts, e,
+                )
+            if attempt < attempts - 1:
+                await asyncio.sleep(self._SEND_TEXT_RETRY_DELAYS[attempt])
+        return False
 
     async def send_image_b64(self, chat_id: int, b64: str) -> bool:
         """Send one image. `b64` is raw base64 (no data: prefix), per Iris /reply."""
@@ -459,7 +487,7 @@ async def handle_iris_webhook(payload: object) -> dict:
     from app.services.chat_service import handle_chat
     from app.services.image_service import remember_room_image
 
-    from app.services.member_service import migrate_sender_name, names_for, touch_member
+    from app.services.member_service import names_for, touch_member
 
     message = parse_iris_webhook(payload)
     if message is None:
@@ -473,11 +501,12 @@ async def handle_iris_webhook(payload: object) -> dict:
 
     room_id, room_name = await asyncio.to_thread(resolve_room, message.chat_id, message.room_name)
 
-    # Stable identity: track user_id -> name; on rename, carry keyed data over.
+    # Track user_id -> current name (used to name @mentions and reply targets).
+    # Stored data is NOT rewritten on rename: members here change nicknames daily
+    # and reuse each other's old ones, so identity lives in app/user_identity.py
+    # (user_alias + user_key) instead of migrate_sender_name rewriting names.
     if message.user_id is not None:
-        old_name = await asyncio.to_thread(touch_member, room_id, message.user_id, message.sender)
-        if old_name:
-            await asyncio.to_thread(migrate_sender_name, room_id, old_name, message.sender)
+        await asyncio.to_thread(touch_member, room_id, message.user_id, message.sender)
 
     # Cache the latest photo so a following "!이 사진 …" command can be answered.
     if message.image_urls:
@@ -529,6 +558,7 @@ async def handle_iris_webhook(payload: object) -> dict:
         sent_at=message.sent_at.isoformat() if message.sent_at else None,
         mentioned_names=mentioned_names,
         msg_kind=message.kind,
+        user_id=message.user_id,
     )
     result = await handle_chat(data)
     answer = (result or {}).get("answer") or ""

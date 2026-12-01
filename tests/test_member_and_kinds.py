@@ -201,15 +201,17 @@ class WebhookFlowTests(_DbCase, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data.sent_at.startswith("2025-09-10T09:00"))
         self.assertEqual(member_service.name_for(1, 77), "철수")
 
-    async def test_rename_migrates_chat_log(self):
+    async def test_rename_keeps_history_and_updates_current_name(self):
+        # Identity is user_alias/user_key (app/user_identity.py); history is not rewritten.
         self.chat_log.add_chat_log(1, "철수", "오늘의 단어 맞히기 성공!", "2026-09-10T10:00:00")
         member_service.touch_member(1, 77, "철수")
         await iris_service.handle_iris_webhook(
             {"msg": "안녕", "room": "방", "sender": "철수_new", "json": {"chat_id": 1, "user_id": 77, "type": 1}}
         )
         with get_conn() as conn:
-            row = conn.execute("SELECT sender FROM chat_log_fts").fetchone()
-        self.assertEqual(row["sender"], "철수_new")
+            senders = [r["sender"] for r in conn.execute("SELECT sender FROM chat_log_fts ORDER BY rowid")]
+        self.assertEqual(senders[0], "철수")
+        self.assertEqual(member_service.name_for(1, 77), "철수_new")
 
 
 if __name__ == "__main__":

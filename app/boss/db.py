@@ -144,6 +144,19 @@ CREATE TABLE IF NOT EXISTS iris_room_map (
   updated_at TEXT NOT NULL
 );
 
+-- Nickname history per stable Iris user_id. Members rename constantly (they
+-- keep their weight in the nickname), so `sender` alone is not an identity;
+-- this table lets fact lookups recover memory stored under older nicknames.
+CREATE TABLE IF NOT EXISTS user_alias (
+  room_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  sender TEXT NOT NULL,
+  first_seen TEXT NOT NULL,
+  last_seen TEXT NOT NULL,
+  PRIMARY KEY (room_id, user_id, sender)
+);
+CREATE INDEX IF NOT EXISTS idx_user_alias_sender ON user_alias(room_id, sender);
+
 CREATE TABLE IF NOT EXISTS llm_usage (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   room_id INTEGER,
@@ -320,6 +333,19 @@ CREATE TABLE IF NOT EXISTS maple_power_cache (
   created_at TEXT NOT NULL,
   PRIMARY KEY (character_name, date)
 );
+-- What we've already recommended to whom, so the next "뭐 먹지" avoids
+-- repeating an item/category the user just rejected (app/recommendation.py).
+-- `user_key` follows app/user_identity.py's identity scheme (str(user_id), or
+-- `sender` when no stable user_id is available) — never sender-only, since
+-- nicknames in this room change daily.
+CREATE TABLE IF NOT EXISTS recent_recommendation (
+  room_id INTEGER NOT NULL,
+  user_key TEXT NOT NULL,
+  item TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_recent_recommendation_lookup
+  ON recent_recommendation(room_id, user_key, created_at);
 """
         )
         # Migrations for pre-existing DBs (ADD COLUMN is a no-op error if present).

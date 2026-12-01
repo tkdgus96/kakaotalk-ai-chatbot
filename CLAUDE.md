@@ -83,8 +83,12 @@ Rebuilds the stat sheet from ~17 Nexon documents per character and evaluates eve
 - **Recency** — `SQLChatMessageHistory` (last `max_history_messages`, Postgres or SQLite); older history is transiently summarized.
 - **Long-term semantic** — `context_summary` docs in the Chroma `chat_history` collection, produced by buffer flushes; embeddings catch paraphrase.
 - **Keyword/verbatim** — SQLite FTS5 (`chat_log_fts`, trigram tokenizer) over raw inbound messages (`app/chat_log.py`); exact-substring recall, no embeddings. Complements the semantic path.
-- **Per-user facts** — `user_profile` Chroma collection, loaded **all by key** (room+sender), not ranked — so constraints (allergies, etc.) are never dropped from the top-k.
+- **Per-user facts** — `user_profile` Chroma collection, loaded **all by key** (room + user identity), not ranked — so constraints (allergies, etc.) are never dropped from the top-k.
 - **Room persona** — `room_persona` SQLite table, refreshed weekly (`app/persona.py`).
+
+### User identity (`app/user_identity.py`)
+
+Members of the main room keep their body weight in their KakaoTalk nickname and edit it daily, so `sender` is **not** an identity (one person produced 20 distinct `sender` strings). The Iris webhook carries a stable `json.user_id`, which flows `parse_iris_webhook` → `KakaoMsg.user_id` → graph config → `ChatState`. Every inbound message upserts `(room_id, user_id, sender)` into the `user_alias` table, and new facts get a `user_key` (= `str(user_id)`) metadata field next to the display-only `sender`. Fact lookups (`_load_user_facts`, `!기억`, memory tools) match `user_key OR sender IN <every alias>`, so a rename no longer orphans memory. Everything falls back to nickname-only behaviour when `user_id` is absent (legacy `POST /chat`, `langgraph dev`). `scripts/backfill_user_alias.py` is a one-shot, dry-run-by-default heuristic for pre-`user_id` history (groups nicknames by base name after stripping the weight suffix).
 
 Raw conversation turns are intentionally **not embedded** (avoids embedding cost, low-precision fragment retrieval, and stale-data recall such as weeks-old stock prices); FTS handles their keyword recall instead.
 
@@ -106,4 +110,4 @@ All config is env-based via `app/config.py` (`.env`; see `.env.example`). Notabl
 - `POST /rooms`, `/debug`, `/iris`, and `/bot/outbox` accept a shared token only when `BOT_SHARED_TOKEN` is set; `/chat` is always unauthenticated — fine behind a trusted bridge, not for public exposure.
 - Iris echo filter: the bot's own messages are dropped, except trigger-prefixed commands typed in the bot's self-chat (`HEALTH_SELF_CHAT_ID`/`REPORT_CHAT_ID`), so `!리포트` works there.
 - Iris payload parsing (`app/services/iris_service.py`): `classify_message` maps KakaoTalk `type` to a kind (emoticon/feed dropped; file/video/audio/location/etc. become placeholder text), `_extract_quote` (답장), `_extract_mentions` (@멘션 user_ids), `_parse_sent_at` (KakaoTalk `created_at`). `KakaoMsg` carries `sender_id`, `sent_at`, `mentioned_names`, `msg_kind`, `quoted_*`.
-- Member identity: all stores are keyed by display name; `app/services/member_service.py` tracks `user_id -> name` per room and rewrites name keys on rename (`migrate_sender_name`). Use `name_for`/`names_for` to turn KakaoTalk user_ids into names.
+- Member identity: per-user data is keyed by `app/user_identity.py` (user_alias + user_key). `app/services/member_service.py` only tracks `user_id -> current name` per room for naming @mentions and reply targets (`name_for`/`names_for`); `migrate_sender_name` exists but is not called, because members change nicknames daily and reuse each other's old ones.

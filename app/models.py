@@ -19,6 +19,10 @@ class KakaoMsg(BaseModel):
     mentioned_names: list[str] = []
     # text | photo | video | audio | file | location | contact | schedule | emoticon | ...
     msg_kind: str = "text"
+    # Stable KakaoTalk user id, only available on the Iris webhook path. `sender`
+    # is a nickname this room's members change daily, so identity-keyed features
+    # (per-user facts, memory opt-out) prefer this when it's present.
+    user_id: int | None = None
 
 
 class OutboxAckRequest(BaseModel):
