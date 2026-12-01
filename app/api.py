@@ -127,7 +127,8 @@ async def site_image(name: str):
     path = site.image_path(name)
     if not path:
         raise HTTPException(status_code=404)
-    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    media = "image/webp" if path.suffix == ".webp" else "image/png"
+    return FileResponse(path, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/commands", response_class=HTMLResponse)

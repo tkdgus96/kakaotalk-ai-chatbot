@@ -27,6 +27,9 @@ SITE_CHARACTER = "온반"
 ASSET_DIR = Path(__file__).resolve().parent.parent / "assets" / "site"
 SITE_IMAGES = ("hero.png", "logo.png", "og.png", "feature-chat.png", "feature-maple.png",
                "feature-alarm.png", "feature-life.png")
+# Lighter copies used on the pages; the PNGs stay for the README and link previews.
+_WEBP = ("hero.webp", "feature-chat.webp", "feature-maple.webp", "feature-alarm.webp", "feature-life.webp")
+SITE_IMAGES = SITE_IMAGES + _WEBP
 _FEATURE_IMAGES = ("feature-chat.png", "feature-maple.png", "feature-alarm.png", "feature-life.png")
 _AVATAR_TTL = 3600
 _avatar_cache: dict[str, tuple[float, dict]] = {}
@@ -34,6 +37,12 @@ _avatar_cache: dict[str, tuple[float, dict]] = {}
 
 def has_image(name: str) -> bool:
     return name in SITE_IMAGES and (ASSET_DIR / name).is_file()
+
+
+def page_src(name: str) -> str:
+    """URL for an image on the pages: the .webp copy when there is one."""
+    webp = name.rsplit(".", 1)[0] + ".webp"
+    return f"/site/{webp}" if has_image(webp) else f"/site/{name}"
 
 
 def image_path(name: str) -> Path | None:
@@ -351,7 +360,8 @@ def _invite_section() -> str:
 
 def render_home(avatar: dict | None = None) -> str:
     def card(i, title, desc):
-        img = f'<img src="/site/{_FEATURE_IMAGES[i]}" alt="">' if has_image(_FEATURE_IMAGES[i]) else ""
+        img = (f'<img src="{page_src(_FEATURE_IMAGES[i])}" alt="" loading="lazy">'
+               if has_image(_FEATURE_IMAGES[i]) else "")
         return f'<div class="card">{img}<h3>{title}</h3><p>{desc}</p></div>'
 
     intro = (f'<h1>단톡방에서 바로 쓰는<br><b>AI 비서, {BOT_NAME}</b></h1>\n'
@@ -361,7 +371,8 @@ def render_home(avatar: dict | None = None) -> str:
              '<a class="btn" href="/commands">명령어 보기</a></div>')
     if has_image("hero.png"):
         # The generated hero leaves its left side empty for the headline.
-        hero = (f'<section class="hero banner"><img class="hero-bg" src="/site/hero.png" alt="{SITE_CHARACTER}">'
+        hero_src = page_src("hero.png")
+        hero = (f'<section class="hero banner"><img class="hero-bg" src="{hero_src}" alt="{SITE_CHARACTER}" fetchpriority="high">'
                 f'<div class="hero-text">{intro}</div></section>')
     else:
         hero = f'<section class="hero"><div>{intro}</div>{_hero_art(avatar)}</section>'
