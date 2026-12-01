@@ -75,6 +75,8 @@ async def schedule_recurring_reminder(
     time: str, content: str, dynamic: bool, config: RunnableConfig, weekdays: str = ""
 ) -> str:
     """반복되는 알림/브리핑을 등록한다. 매일 또는 특정 요일 반복을 지원한다.
+    요청에 "매일", "매주", "평일마다", "주말마다", "~마다"처럼 반복 표현이 있을 때만 쓴다.
+    "토요일 오후 3시에 알려줘"처럼 반복 표현 없이 날짜·요일만 있으면 한 번만 알림이므로 create_reminder를 써라.
     예: "매일 아침 8시에 날씨 알려줘", "매주 월요일 9시에 이번주 보스 정리",
         "매일 0시에 홍길동 금주 며칠째인지 알려줘".
 

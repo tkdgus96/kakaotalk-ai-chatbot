@@ -19,3 +19,4 @@ crawl4ai
 
 # Image processing (outgoing image compression for Iris send)
 Pillow
+cryptography

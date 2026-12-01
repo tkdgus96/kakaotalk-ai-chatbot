@@ -43,12 +43,20 @@ class BossDisableTests(unittest.TestCase):
 
         self.assertIn("[해제 실패]", answer)
 
-    def test_parser_accepts_boss_disable_command_without_bang(self):
-        parsed = parse_command("보스해제 검마")
+    def test_parser_accepts_boss_disable_command(self):
+        parsed = parse_command("!보스해제 검마")
 
         self.assertIsNotNone(parsed)
         self.assertEqual(parsed.name, "!보스해제")
         self.assertEqual(parsed.args, ["검마"])
+
+    def test_parser_ignores_command_words_without_bang(self):
+        for text in ("보스해제 검마", "그림 잘 그렸네", "이미지 고양이", "요약 좀 해봐", "랭킹 어때"):
+            self.assertIsNone(parse_command(text), text)
+
+    def test_parser_accepts_fullwidth_bang_and_space(self):
+        self.assertEqual(parse_command("！이미지 고양이").name, "!이미지")
+        self.assertEqual(parse_command("! 그림 노을").args, ["노을"])
 
     def test_handle_boss_disable_command(self):
         old_service = chat_service.boss_service

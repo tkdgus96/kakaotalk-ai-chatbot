@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
+from urllib.parse import parse_qs
 
 from app.boss.render import render_settlement_html
 from app.config import settings
@@ -103,6 +104,38 @@ async def settlement_view(public_token: str):
         return HTMLResponse("Not found", status_code=404)
     settlement, drops = found
     return HTMLResponse(render_settlement_html(settlement, drops))
+
+
+_NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+
+
+@router.get("/maple/key/{token}", response_class=HTMLResponse)
+async def maple_key_form(token: str):
+    from app.services import maple_keys
+
+    link = maple_keys.load_link(token)
+    if not link:
+        return HTMLResponse(maple_keys.render_message(
+            "링크가 만료됐거나 이미 사용됐어요. 카카오톡에서 !내보스 를 다시 입력해 주세요.", False),
+            status_code=404, headers=_NO_STORE)
+    return HTMLResponse(maple_keys.render_form(link), headers=_NO_STORE)
+
+
+@router.post("/maple/key/{token}", response_class=HTMLResponse)
+async def maple_key_submit(token: str, request: Request):
+    from app.services import maple_keys
+
+    if not maple_keys.https_ok() or not maple_keys.enabled():
+        return HTMLResponse(maple_keys.render_message("등록이 꺼져 있어요.", False), status_code=403, headers=_NO_STORE)
+    raw = (await request.body())[:2048].decode("utf-8", "ignore")
+    api_key = (parse_qs(raw).get("api_key") or [""])[0]
+    done, message = await maple_keys.register(token, api_key)
+    if done:
+        return HTMLResponse(maple_keys.render_message(message, True), headers=_NO_STORE)
+    link = maple_keys.load_link(token)
+    if not link:
+        return HTMLResponse(maple_keys.render_message(message, False), status_code=410, headers=_NO_STORE)
+    return HTMLResponse(maple_keys.render_form(link, message), status_code=400, headers=_NO_STORE)
 
 
 @router.post("/iris", dependencies=[Depends(require_token)])
