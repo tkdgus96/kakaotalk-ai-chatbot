@@ -19,6 +19,7 @@
 ![LangGraph](https://img.shields.io/badge/LangGraph-1C3C3C?logo=langchain&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white)
 ![Chroma](https://img.shields.io/badge/Chroma-memory-ff6fac)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 <br>
 
@@ -128,6 +129,10 @@ python main.py              # http://localhost:8000
 | [deploy/iris/README.md](deploy/iris/README.md) | redroid와 Iris로 카카오톡 연결하기 |
 | [deploy/auto-deploy/README.md](deploy/auto-deploy/README.md) | `main`에 푸시하면 서버가 받아 가는 자동 배포 |
 | [CLAUDE.md](CLAUDE.md) | 코드 구조와 주의할 점 (영문) |
+
+## 라이선스
+
+코드는 [MIT 라이선스](LICENSE)로 공개합니다. 캐릭터 이미지(`app/assets/site/`)는 메이플스토리 캐릭터를 바탕으로 한 팬아트라 MIT 적용 대상이 아니며, 넥슨의 권리를 따릅니다.
 
 ## 알림
 
