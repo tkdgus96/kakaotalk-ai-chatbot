@@ -98,7 +98,7 @@ def enqueue_reminder(room_id: int, message: str, when: datetime) -> int:
 
 @tool
 async def create_reminder(
-    message: str, when: str, config: RunnableConfig = None, room_id: int | None = None, room_name: str = "reminder"
+    message: str, when: str, config: RunnableConfig, room_id: int | None = None, room_name: str = "reminder"
 ) -> str:
     """일반 리마인더를 생성합니다. when은 '내일 오후 3시', '토요일 19:00', '12월 5일 10시 반',
     '30분 뒤' 같은 표현을 지원합니다. 리마인더는 지금 대화 중인 방으로 전송됩니다."""
@@ -113,7 +113,7 @@ async def create_reminder(
 
 
 @tool
-async def list_reminders(config: RunnableConfig = None, room_id: int | None = None, limit: int = 10) -> str:
+async def list_reminders(config: RunnableConfig, room_id: int | None = None, limit: int = 10) -> str:
     """이 방에서 대기 중인 일반/봇 리마인더 목록을 조회합니다."""
     target_room_id = room_id or _config_room(config) or settings.playground_room_id
     init_schema()
@@ -134,7 +134,7 @@ async def list_reminders(config: RunnableConfig = None, room_id: int | None = No
 
 
 @tool
-async def cancel_reminder(reminder_id: int, config: RunnableConfig = None) -> str:
+async def cancel_reminder(reminder_id: int, config: RunnableConfig) -> str:
     """리마인더 ID로 이 방의 대기 중인 리마인더를 취소합니다."""
     now = now_kst().isoformat()
     room_id = _config_room(config)

@@ -329,7 +329,7 @@ async def _run_guild_job(key: str, room_id: int, guild_name: str, world_name: st
 
 
 @tool
-async def maple_guild_ranking(guild_name: str, world_name: str, config: RunnableConfig = None) -> str:
+async def maple_guild_ranking(guild_name: str, world_name: str, config: RunnableConfig) -> str:
     """메이플 길드원들의 최고 프리셋 전투력 순위를 집계해서 몇 분 뒤 이 방에 올립니다.
     "우리 길드 전투력 순위", "길드원 스펙 순위" 같은 요청에 사용하세요. 길드 이름과 월드(예: 루나, 스카니아)가 필요합니다.
     호출하면 바로 끝나지 않으니, 사용자에게 '집계해서 올리겠다'고만 짧게 답하세요."""

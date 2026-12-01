@@ -14,7 +14,7 @@ def _room_sender(config: RunnableConfig | None) -> tuple[int, str]:
 
 
 @tool
-async def create_price_alert(stock: str, condition: str, price: float, config: RunnableConfig = None) -> str:
+async def create_price_alert(stock: str, condition: str, price: float, config: RunnableConfig) -> str:
     """주가가 특정 가격 이상/이하가 되면 이 방에 알려주는 조건 알림을 만듭니다.
     "삼성전자 7만 원 넘으면 알려줘", "테슬라 300달러 밑으로 떨어지면 알려줘" 같은 요청에 사용하세요.
     stock: 종목명 또는 심볼 (예: 삼성전자, TSLA)
@@ -40,8 +40,8 @@ async def create_price_alert(stock: str, condition: str, price: float, config: R
 
 
 @tool
-async def create_rain_alert(city: str = "서울", hour: int = 7, day: str = "내일", repeat: bool = False,
-                            config: RunnableConfig = None) -> str:
+async def create_rain_alert(config: RunnableConfig, city: str = "서울", hour: int = 7, day: str = "내일",
+                            repeat: bool = False) -> str:
     """비(눈) 예보가 있으면 정해진 시각에 이 방에 알려주는 조건 알림을 만듭니다.
     "내일 비 오면 아침에 알려줘", "비 오는 날마다 7시에 알려줘" 같은 요청에 사용하세요.
     city: 도시 (기본 서울)
@@ -61,7 +61,7 @@ async def create_rain_alert(city: str = "서울", hour: int = 7, day: str = "내
 
 
 @tool
-async def list_condition_alerts(config: RunnableConfig = None) -> str:
+async def list_condition_alerts(config: RunnableConfig) -> str:
     """이 방의 조건 알림(주가, 비 예보) 목록을 보여줍니다."""
     room_id, _ = _room_sender(config)
     alerts = ca.list_alerts(room_id)
@@ -71,7 +71,7 @@ async def list_condition_alerts(config: RunnableConfig = None) -> str:
 
 
 @tool
-async def cancel_condition_alert(alert_id: int, config: RunnableConfig = None) -> str:
+async def cancel_condition_alert(alert_id: int, config: RunnableConfig) -> str:
     """조건 알림을 번호로 취소합니다."""
     room_id, _ = _room_sender(config)
     if ca.cancel_alert(room_id, int(alert_id)):

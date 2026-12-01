@@ -70,7 +70,7 @@ async def _job(room_id: int, topic: str) -> None:
 
 
 @tool
-async def start_deep_research(topic: str, config: RunnableConfig = None) -> str:
+async def start_deep_research(topic: str, config: RunnableConfig) -> str:
     """시간이 걸리는 심층 조사를 맡아서, 몇 분 뒤 결과 보고서를 이 방에 올립니다.
     "~에 대해 자세히 조사해서 정리해줘", "~ 깊게 알아봐줘", "리서치해서 나중에 알려줘"처럼
     한 번의 검색으로 부족한 조사 요청에 사용하세요. 간단한 사실 질문에는 쓰지 마세요.

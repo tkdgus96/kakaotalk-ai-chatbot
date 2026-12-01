@@ -376,3 +376,13 @@ class MapleKeyTests(TempDbCase):
         page = mk.render_form({"display_name": "<script>x</script>"})
         self.assertNotIn("<script>x", page)
         self.assertIn("&lt;script&gt;", page)
+
+
+class ToolConfigInjectionTests(unittest.TestCase):
+    def test_room_config_is_never_an_llm_argument(self):
+        # Older langchain-core exposes `config: RunnableConfig = None` to the model instead of
+        # injecting it, so the room would silently fall back to PLAYGROUND_ROOM_ID.
+        from app.tools import tools
+
+        for t in tools:
+            self.assertNotIn("config", t.args, t.name)
