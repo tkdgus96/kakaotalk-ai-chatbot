@@ -386,3 +386,21 @@ class ToolConfigInjectionTests(unittest.TestCase):
 
         for t in tools:
             self.assertNotIn("config", t.args, t.name)
+
+
+class PublicPathGuardTests(unittest.TestCase):
+    def test_tunnel_traffic_only_reaches_public_pages(self):
+        from fastapi.testclient import TestClient
+
+        from app import create_app
+
+        client = TestClient(create_app())
+        cf = {"cf-ray": "abc", "cf-connecting-ip": "1.2.3.4"}
+        self.assertEqual(client.get("/healthz", headers=cf).status_code, 404)
+        self.assertEqual(client.post("/chat", json={}, headers=cf).status_code, 404)
+        self.assertEqual(client.get("/bot/outbox", headers=cf).status_code, 404)
+        # Public pages pass the guard (the route itself answers: unknown token -> 404 page from the route).
+        page = client.get("/maple/key/unknown-token", headers=cf)
+        self.assertIn("만료", page.text)
+        # Local calls are untouched.
+        self.assertEqual(client.get("/healthz").status_code, 200)
