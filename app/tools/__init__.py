@@ -1,6 +1,6 @@
 from app.dependencies import llm
 from app.tools.calculator import calculate
-from app.tools.chat_history import search_chat_history, summarize_chat_history
+from app.tools.chat_history import chat_participation, search_chat_history, summarize_chat_history
 from app.tools.currency import convert_currency
 from app.tools.datetime_tool import date_calculate
 from app.tools.bot_profile import show_bot_picture
@@ -65,6 +65,7 @@ tools = [
     summarize_korean_stock_market,
     generate_image,
     show_bot_picture,
+    chat_participation,
     analyze_image,
     calculate,
     wikipedia_lookup,
@@ -115,6 +116,7 @@ __all__ = [
     "summarize_korean_stock_market",
     "generate_image",
     "show_bot_picture",
+    "chat_participation",
     "analyze_image",
     "calculate",
     "wikipedia_lookup",
