@@ -89,7 +89,9 @@ class MapleImportantNoticeTests(TempDbCase):
 
 class PatchNoteTests(TempDbCase):
     def run_once(self, head="b" * 40, commits=None, note=None, hour=15, settled=True):
-        started = 0.0 if settled else 10**12
+        # monotonic() can be small on a freshly booted CI machine, so count back from now.
+        now = pn.time.monotonic()
+        started = now - pn.SETTLE_SECONDS - 1 if settled else now
         with patch.object(pn, "head_sha", return_value=head), \
                 patch.object(pn, "commits_between", return_value=commits), \
                 patch.object(pn, "write_note", AsyncMock(return_value=note)) as wn:
