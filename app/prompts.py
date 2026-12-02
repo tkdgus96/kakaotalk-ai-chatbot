@@ -1,3 +1,5 @@
+from app.game_info import PROMPT_SECTION
+
 SYSTEM_PROMPT = """\
 # 역할
 너는 카카오톡 그룹 채팅방의 AI 어시스턴트야. 여러 사람이 함께 있는 단톡방에서
@@ -135,6 +137,9 @@ SYSTEM_PROMPT = """\
 오늘 날씨 보니 좀 쌀쌀하네 🍲
 김치찌개나 부대찌개 어때? 아니면 평소 좋아하던 거 있어?
 """
+
+# The game section lives in app/game_info.py so the prompt and the website share it.
+SYSTEM_PROMPT = SYSTEM_PROMPT.replace("# 명확화 질문\n", PROMPT_SECTION + "# 명확화 질문\n", 1)
 
 FILTER_SYSTEM_PROMPT = (
     "다음은 카카오톡 채팅방의 대화 내용이야. "

@@ -1,4 +1,5 @@
 import asyncio
+import re
 import time
 from datetime import datetime
 
@@ -28,7 +29,7 @@ from app.services.summary_service import handle_summary_command
 from app.services.feedback_service import maybe_log_correction
 from app.services.ops_service import ToolUsageCallback, record_event
 from app.services.report_service import handle_report_command, is_admin
-from app.services import patch_notes, plan_detect, room_access
+from app.services import game_promo, patch_notes, plan_detect, room_access
 from app.services.dutch_pay import handle_dutch_command
 from app.services.maple_watch import handle_maple_command
 from app.services.site import handle_site_command
@@ -125,6 +126,7 @@ def _help_text() -> str:
         "• 메이플: !메이플알림 켜기 (업데이트·썬데이·점검 같은 중요 공지, 전체는 !메이플알림 전체) / !메이플이벤트 / 스펙업 비교·환산표·성장·길드 순위는 그냥 물어봐\n"
         "• 내 보스 현황: !내보스 (처음엔 본인 넥슨 API 키 등록 링크를 보내줘) / !내보스 키삭제\n"
         "• 패치노트: !패치노트 켜기 (봇이 업데이트되면 바뀐 점을 이 방에 정리해줘)\n"
+        "• 게임: !블록스택 (블록 퍼즐 대전 게임 소개) / !게임추천 끄기\n"
         "• 방 사용 신청: !사용신청 [쓰고 싶은 방] / 승인 코드를 받으면 그 방에서 !사용시작 [코드] (관리자: !방목록 / !방승인 N / !방거절 N / !방해제 방ID)"
     )
 
@@ -155,6 +157,22 @@ def _inbound_delay_ms(sent_at: str | None) -> int | None:
         return ms if -60_000 <= ms <= 3_600_000 else None
     except ValueError:
         return None
+
+
+_MD_LINK = re.compile(r"\[([^\]\n]{1,80})\]\((https?://[^)\s]+)\)")
+_MD_BOLD = re.compile(r"\*\*([^*\n]+)\*\*|__([^_\n]+)__")
+_MD_HEADING = re.compile(r"^#{1,6}\s+", re.M)
+
+
+def kakao_plain_text(text: str) -> str:
+    """KakaoTalk shows markdown as raw symbols, and "[name](url)" breaks the link
+    (the closing ")" sticks to the URL). The prompt forbids markdown, but the
+    model still slips; turn the common cases into plain text."""
+    if not text:
+        return text
+    text = _MD_LINK.sub(lambda m: m.group(2) if m.group(1).strip() == m.group(2) else f"{m.group(1)} {m.group(2)}", text)
+    text = _MD_BOLD.sub(lambda m: m.group(1) or m.group(2), text)
+    return _MD_HEADING.sub("", text)
 
 
 async def handle_chat(data: KakaoMsg):
@@ -204,6 +222,8 @@ async def handle_chat(data: KakaoMsg):
                 answer = handle_site_command(data.room_id, data.sender, parsed.name, data.msg)
             if answer is None:
                 answer = patch_notes.handle_patch_command(data.room_id, parsed.name, parsed.args)
+            if answer is None:
+                answer = game_promo.handle_game_command(data.room_id, parsed.name, parsed.args)
         if answer is None and parsed.name == "!도움말":
             answer = _help_text()
         if answer is not None:
@@ -252,6 +272,8 @@ async def handle_chat(data: KakaoMsg):
         if len(message_buffers[data.room_id]) >= settings.buffer_size:
             await flush_buffer(data.room_id)
         suggestion = await plan_detect.maybe_suggest(data.room_id, data.sender, data.msg)
+        if not suggestion:
+            suggestion = await asyncio.to_thread(game_promo.maybe_suggest, data.room_id, data.msg)
         return {"answer": suggestion or ""}
 
     # Per-room chat throttle: protect against spam-driven LLM cost.
@@ -328,6 +350,7 @@ async def handle_chat(data: KakaoMsg):
         if isinstance(m, AIMessage) and m.content and not getattr(m, "tool_calls", None):
             answer = m.content if isinstance(m.content, str) else str(m.content)
             break
+    answer = kakao_plain_text(answer)
     await asyncio.to_thread(
         record_event, "turn", "chat", data.room_id, data.sender, bool(answer) and turn_ok,
         int((time.monotonic() - t0) * 1000), f"tools={len(tool_cb.calls)}", inbound_ms,
