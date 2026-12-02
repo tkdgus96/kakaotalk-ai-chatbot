@@ -221,24 +221,78 @@ async def list_events_text() -> str:
 
 # ------------------------------------------------------------ owner's bosses
 
+_DIFFICULTY = {"easy": "이지", "normal": "노멀", "hard": "하드", "chaos": "카오스", "extreme": "익스트림"}
+
+
+def _boss_label(name: str, diffs: list[str]) -> str:
+    return f"{name}({'/'.join(_DIFFICULTY.get(d.lower(), d) for d in diffs)})"
+
+
 def remaining_bosses(state: dict) -> dict:
-    """Weekly bosses registered in the scheduler but not cleared yet."""
-    left = [
-        f"{b.get('content_name')}({b.get('difficulty')})"
-        for b in state.get("boss_contents") or []
-        if b.get("cycle") == "bossWeekly" and b.get("registration_flag") == "true" and b.get("complete_flag") != "true"
-    ]
+    """Weekly bosses cleared and still to do for one character.
+
+    Nexon marks a cleared boss with complete_flag, even at a difficulty that was
+    not registered in the scheduler. A boss can be cleared at one difficulty a
+    week, so a registered difficulty of a boss already cleared at another one is
+    not "left" (cleared Hard Kaling, registered Normal Kaling)."""
+    weekly = sorted(
+        (b for b in state.get("boss_contents") or [] if b.get("cycle") == "bossWeekly"),
+        key=lambda b: b.get("list_order_no") or 0,
+    )
+    done: dict[str, list[str]] = {}
+    for b in weekly:
+        if b.get("complete_flag") == "true":
+            done.setdefault(b.get("content_name") or "", []).append(b.get("difficulty") or "")
+    left: dict[str, list[str]] = {}
+    for b in weekly:
+        name = b.get("content_name") or ""
+        if b.get("registration_flag") == "true" and b.get("complete_flag") != "true" and name not in done:
+            left.setdefault(name, []).append(b.get("difficulty") or "")
     return {
         "name": state.get("character_name"),
         "level": state.get("character_level"),
         "cleared": int(state.get("weekly_boss_clear_count") or 0),
         "limit": int(state.get("weekly_boss_clear_limit_count") or 0),
-        "left": left,
+        "done": [_boss_label(n, d) for n, d in done.items()],
+        "left": [_boss_label(n, d) for n, d in left.items()],
     }
 
 
+def _next_reset(now: datetime) -> datetime:
+    """Weekly bosses reset on Thursday 00:00 KST."""
+    days = (3 - now.weekday()) % 7 or 7
+    return (now + timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def format_boss_status(rows: list[dict], now: datetime) -> str:
+    shown = sorted((r for r in rows if r["done"] or r["left"] or r["cleared"]), key=lambda r: -(r["level"] or 0))
+    reset = _next_reset(now)
+    total = sum(r["cleared"] for r in rows)
+    lines = [f"[이번 주 보스] 클리어 {total}회 · {reset:%m/%d}(목) 0시 초기화"]
+    if not shown:
+        lines.append("스케줄러에 등록한 주간 보스가 없어요.")
+    for r in shown:
+        rest = max(r["limit"] - r["cleared"], 0)
+        state = f"{rest}회 남음" if rest else "이번 주 끝"
+        lines.append("")
+        lines.append(f"▸ {r['name']} Lv.{r['level']} · {r['cleared']}/{r['limit']}회 ({state})")
+        if r["done"]:
+            lines.append(f"  잡음: {', '.join(r['done'])}")
+        if r["left"] and rest:
+            more = f" (이 중 {rest}개까지 결정석 판매 가능)" if len(r["left"]) > rest else ""
+            lines.append(f"  남음: {', '.join(r['left'])}{more}")
+        elif not r["left"] and rest:
+            lines.append("  남음: 스케줄러에 등록한 보스는 다 잡았어요")
+    hidden = len(rows) - len(shown)
+    lines.append("")
+    if hidden:
+        lines.append(f"보스를 등록하지 않은 캐릭터 {hidden}개는 뺐어요.")
+    lines.append("넥슨 스케줄러 기준이고, 보스를 잡은 직후에는 반영이 늦을 수 있어요.")
+    return "\n".join(lines)
+
+
 async def my_boss_status(min_level: int = 200, api_key: str | None = None) -> str:
-    """Weekly bosses left on the account of `api_key` (default: the bot's own key)."""
+    """Weekly bosses of the account that owns `api_key` (default: the bot's own key)."""
     from app.tools.maplestory import nexon_get
 
     accounts = (await nexon_get("character/list", api_key=api_key)).get("account_list") or []
@@ -253,15 +307,7 @@ async def my_boss_status(min_level: int = 200, api_key: str | None = None) -> st
 
     states = await asyncio.gather(*(one(c) for c in chars))
     rows = [remaining_bosses(s) for s in states if s.get("character_name")]
-    todo = [r for r in rows if r["left"]]
-    total_cleared = sum(r["cleared"] for r in rows)
-    lines = [f"[이번 주 보스 현황] 캐릭터 {len(rows)}개, 이번 주 클리어 {total_cleared}회"]
-    if not todo:
-        lines.append("스케줄러에 등록한 주간 보스를 모두 잡았어요.")
-    for r in sorted(todo, key=lambda r: -(r["level"] or 0)):
-        lines.append(f"- {r['name']} (Lv.{r['level']}, {r['cleared']}/{r['limit']}): {', '.join(r['left'])}")
-    lines.append("(스케줄러에 등록한 보스 기준, 넥슨 데이터는 보스 완료 시점에 갱신)")
-    return "\n".join(lines)
+    return format_boss_status(rows, now_kst())
 
 
 async def remind_my_bosses(now: datetime) -> bool:
