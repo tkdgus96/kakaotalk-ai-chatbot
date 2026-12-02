@@ -31,6 +31,8 @@ PRICING = {
 }
 IMAGE_PRICING = {
     "gpt-image-1": 0.04,
+    # gpt-image-2: price not confirmed yet; same estimate as gpt-image-1 until checked.
+    "gpt-image-2": 0.04,
     "gpt-image-1-mini": 0.005,
     "pollinations": 0.0,  # free provider
     "gemini-2.5-flash-image": 0.039,  # ~0.039/image; free tier available
