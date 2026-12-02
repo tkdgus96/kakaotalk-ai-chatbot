@@ -3,6 +3,7 @@ from app.tools.calculator import calculate
 from app.tools.chat_history import search_chat_history, summarize_chat_history
 from app.tools.currency import convert_currency
 from app.tools.datetime_tool import date_calculate
+from app.tools.bot_profile import show_bot_picture
 from app.tools.image_gen import generate_image
 from app.tools.image_analyze import analyze_image
 from app.tools.naver_extra import naver_encyclopedia, naver_local_search
@@ -63,6 +64,7 @@ tools = [
     compare_stocks,
     summarize_korean_stock_market,
     generate_image,
+    show_bot_picture,
     analyze_image,
     calculate,
     wikipedia_lookup,
@@ -112,6 +114,7 @@ __all__ = [
     "compare_stocks",
     "summarize_korean_stock_market",
     "generate_image",
+    "show_bot_picture",
     "analyze_image",
     "calculate",
     "wikipedia_lookup",
