@@ -207,7 +207,8 @@ class MapleWatchTests(TempDbCase):
                       "registration_flag": "true", "complete_flag": "true"},
                      {"content_name": "자쿰", "difficulty": "easy", "cycle": "bossDaily",
                       "registration_flag": "true", "complete_flag": "false"}]}
-        self.assertEqual(mw.remaining_bosses(state)["left"], ["스우(hard)"])
+        self.assertEqual(mw.remaining_bosses(state)["left"], ["스우(하드)"])
+        self.assertEqual(mw.remaining_bosses(state)["done"], ["윌(하드)"])
 
     def test_commands(self):
         import asyncio
@@ -431,3 +432,42 @@ class SiteTests(TempDbCase):
         notices = client.get("/notices?category=업데이트", headers=cf)
         self.assertIn("업데이트 (1)", notices.text)
         self.assertEqual(client.get("/chat", headers=cf).status_code, 404)
+
+
+class BossStatusFormatTests(unittest.TestCase):
+    STATE = {"character_name": "온반", "character_level": 295, "weekly_boss_clear_count": 8,
+             "weekly_boss_clear_limit_count": 12, "boss_contents": [
+                 {"content_name": "스우", "difficulty": "extreme", "cycle": "bossWeekly", "list_order_no": 35,
+                  "registration_flag": "true", "complete_flag": "true"},
+                 {"content_name": "더스크", "difficulty": "chaos", "cycle": "bossWeekly", "list_order_no": 47,
+                  "registration_flag": "true", "complete_flag": "false"},
+                 {"content_name": "카링", "difficulty": "normal", "cycle": "bossWeekly", "list_order_no": 62,
+                  "registration_flag": "true", "complete_flag": "false"},
+                 {"content_name": "카링", "difficulty": "hard", "cycle": "bossWeekly", "list_order_no": 63,
+                  "registration_flag": "false", "complete_flag": "true"},
+                 {"content_name": "자쿰", "difficulty": "chaos", "cycle": "bossDaily", "list_order_no": 1,
+                  "registration_flag": "true", "complete_flag": "false"}]}
+
+    def test_boss_cleared_at_another_difficulty_is_not_left(self):
+        row = mw.remaining_bosses(self.STATE)
+        self.assertEqual(row["done"], ["스우(익스트림)", "카링(하드)"])
+        self.assertEqual(row["left"], ["더스크(카오스)"])
+
+    def test_format(self):
+        rows = [mw.remaining_bosses(self.STATE),
+                {"name": "부캐", "level": 210, "cleared": 0, "limit": 12, "done": [], "left": []}]
+        text = mw.format_boss_status(rows, NOW)  # Tuesday 12/1
+        self.assertIn("12/03(목) 0시 초기화", text)
+        self.assertIn("▸ 온반 Lv.295 · 8/12회 (4회 남음)", text)
+        self.assertIn("잡음: 스우(익스트림), 카링(하드)", text)
+        self.assertIn("남음: 더스크(카오스)", text)
+        self.assertIn("등록하지 않은 캐릭터 1개", text)
+        self.assertNotIn("부캐", text)
+
+    def test_more_left_than_remaining_clears(self):
+        row = {"name": "a", "level": 280, "cleared": 10, "limit": 12, "done": [], "left": ["x", "y", "z"]}
+        self.assertIn("이 중 2개까지 결정석 판매 가능", mw.format_boss_status([row], NOW))
+        row["cleared"] = 12
+        text = mw.format_boss_status([row], NOW)
+        self.assertIn("이번 주 끝", text)
+        self.assertNotIn("남음: x", text)
