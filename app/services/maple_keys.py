@@ -6,6 +6,10 @@ sends a one-time link (10 minutes) to a page where the key is entered, checked
 against Nexon, encrypted (Fernet, MAPLE_KEY_SECRET) and tied to the KakaoTalk
 user id. Links are only issued when PUBLIC_BASE_URL is https.
 
+Policy (see /privacy): keys are only tied to a KakaoTalk user id, never to a
+nickname; a key unused for KEY_RETENTION_DAYS is deleted, and so are link rows
+a day after they expire. Backups do not carry MAPLE_KEY_SECRET.
+
 If Nexon opens its OpenID login ("게임 데이터 활용 로그인") to this bot later,
 only the page changes: everything after "a key for this user" stays the same.
 """
@@ -25,11 +29,13 @@ from app.dependencies import logger
 
 LINK_MINUTES = 10
 MAX_ATTEMPTS = 5
+KEY_RETENTION_DAYS = 90
 
 
-def user_key(room_id: int, sender: str, sender_id: int | None) -> str:
-    """Stable identity: the KakaoTalk user id when Iris gives one, else room + name."""
-    return f"id:{sender_id}" if sender_id else f"name:{room_id}:{sender}"
+def user_key(sender_id: int | None) -> str | None:
+    """Keys are tied to the stable KakaoTalk user id only. Nicknames change daily
+    and can be copied, so without a user id there is no key."""
+    return f"id:{sender_id}" if sender_id else None
 
 
 def _fernet() -> Fernet | None:
@@ -62,10 +68,13 @@ def get_key(ukey: str) -> str | None:
     if not row:
         return None
     try:
-        return f.decrypt(row["key_enc"].encode()).decode()
+        key = f.decrypt(row["key_enc"].encode()).decode()
     except InvalidToken:
         logger.warning("stored Nexon key could not be decrypted (secret changed?)")
         return None
+    with get_conn() as conn:
+        conn.execute("UPDATE maple_api_key SET last_used_at=? WHERE user_key=?", (now_kst().isoformat(), ukey))
+    return key
 
 
 def save_key(ukey: str, display_name: str, api_key: str, character_count: int) -> None:
@@ -77,12 +86,14 @@ def save_key(ukey: str, display_name: str, api_key: str, character_count: int) -
     with get_conn() as conn:
         conn.execute(
             """
-            INSERT INTO maple_api_key (user_key, display_name, key_enc, character_count, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO maple_api_key (user_key, display_name, key_enc, character_count, created_at, updated_at,
+                                       last_used_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(user_key) DO UPDATE SET display_name=excluded.display_name, key_enc=excluded.key_enc,
-                character_count=excluded.character_count, updated_at=excluded.updated_at
+                character_count=excluded.character_count, updated_at=excluded.updated_at,
+                last_used_at=excluded.last_used_at
             """,
-            (ukey, display_name, f.encrypt(api_key.encode()).decode(), character_count, now, now),
+            (ukey, display_name, f.encrypt(api_key.encode()).decode(), character_count, now, now, now),
         )
 
 
@@ -90,6 +101,23 @@ def delete_key(ukey: str) -> bool:
     init_schema()
     with get_conn() as conn:
         return conn.execute("DELETE FROM maple_api_key WHERE user_key=?", (ukey,)).rowcount > 0
+
+
+def purge_stale(now=None) -> tuple[int, int]:
+    """Delete keys unused for KEY_RETENTION_DAYS and link rows a day past expiry.
+    Returns (keys deleted, links deleted). Run daily by the feature watcher."""
+    now = now or now_kst()
+    key_cutoff = (now - timedelta(days=KEY_RETENTION_DAYS)).isoformat()
+    link_cutoff = (now - timedelta(days=1)).isoformat()
+    init_schema()
+    with get_conn() as conn:
+        keys = conn.execute(
+            "DELETE FROM maple_api_key WHERE COALESCE(last_used_at, updated_at) < ?", (key_cutoff,)
+        ).rowcount
+        links = conn.execute("DELETE FROM maple_key_link WHERE expires_at < ?", (link_cutoff,)).rowcount
+    if keys or links:
+        logger.info("maple keys purged: %s stale keys, %s old links", keys, links)
+    return keys, links
 
 
 # -------------------------------------------------------------------- links
@@ -192,7 +220,8 @@ _GUIDE = """<div class="who">{name}님 계정으로 등록됩니다. 본인이 �
 <button type="submit">등록</button></form>
 <p class="muted">이 키로는 게임을 조작할 수 없고, 계정의 캐릭터 목록·보스 진행 같은 조회만 됩니다.
 키는 암호화해서 저장하며, 카카오톡에서 <b>!내보스 키삭제</b>로 지우거나 넥슨 사이트에서 애플리케이션을 삭제하면 바로 쓸 수 없게 됩니다.
-링크는 {minutes}분 동안 한 번만 쓸 수 있어요.</p>"""
+링크는 {minutes}분 동안 한 번만 쓸 수 있어요. 90일 동안 !내보스를 쓰지 않으면 키는 자동으로 지워져요.
+자세한 내용은 <a href="https://onbanbot.com/privacy" target="_blank" rel="noopener">개인정보 처리 안내</a>를 확인해 주세요.</p>"""
 
 
 def render_form(link: dict, error: str = "") -> str:

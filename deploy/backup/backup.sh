@@ -5,13 +5,16 @@
 #   - every SQLite DB in data/ (online copy through the SQLite backup API)
 #   - chroma_db/ (per-user facts and summaries; its sqlite file copied the same way)
 #   - Postgres chat history (pg_dump of the postgres_db container), when it is running
-#   - .env and the MAPLE_KEY_SECRET backup copy
+#   - .env WITHOUT MAPLE_KEY_SECRET: the archive must not hold both the encrypted
+#     Nexon keys and the key that decrypts them. Keep that secret in a password
+#     manager; restoring needs it put back into .env by hand.
 #
 # Off-site copy (optional): set in .env
 #   BACKUP_RCLONE_REMOTE=r2:onban-backup     # any rclone remote:path
 #   BACKUP_PASSPHRASE=<long random string>   # the archive is encrypted before upload
 # The archive holds API keys, so it is never uploaded unencrypted.
 set -uo pipefail
+umask 077   # archives and copies are readable by the owner only
 
 REPO="${REPO:-$HOME/workspace/kakao-talk-ai-bot}"
 BACKUPS="${BACKUPS:-$HOME/bot-backups}"
@@ -29,6 +32,7 @@ TS=$(date +%Y%m%d-%H%M)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/data" "$WORK/chroma_db" "$BACKUPS/daily"
+chmod 700 "$BACKUPS" "$BACKUPS/daily"
 
 # SQLite files: online backup so a write in progress cannot corrupt the copy.
 .venv/bin/python - "$WORK" <<'PY' || fail "SQLite 복사 실패"
@@ -55,8 +59,7 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx postgres_db; then
   docker exec postgres_db pg_dump -U "$PGUSER" chat_db 2>/dev/null | gzip > "$WORK/chat_db.sql.gz" \
     || fail "Postgres 덤프 실패"
 fi
-cp -a .env "$WORK/env"
-[ -f "$BACKUPS/maple_key_secret" ] && cp -a "$BACKUPS/maple_key_secret" "$WORK/"
+grep -v "^MAPLE_KEY_SECRET=" .env > "$WORK/env"
 git rev-parse HEAD > "$WORK/HEAD" 2>/dev/null
 
 ARCHIVE="$BACKUPS/daily/bot-$TS.tar.gz"

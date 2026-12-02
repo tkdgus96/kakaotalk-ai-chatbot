@@ -290,6 +290,18 @@ changes, and posts them to rooms with `!패치노트 켜기` and to the website 
 ## Website and deploys
 
 - `https://onbanbot.com` is served by the same app through a Cloudflare named tunnel. Only `/`,
-  `/commands`, `/notices`, `/s/*`, `/maple/key/*` and `/site/*` are reachable from outside.
+  `/commands`, `/notices`, `/privacy`, `/s/*`, `/maple/key/*` and `/site/*` are reachable from outside.
 - Deploys are pull-based: a systemd timer on the server fast-forwards to `origin/main`, runs the
   tests and restarts PM2, rolling back on failure. See `deploy/auto-deploy/README.md`.
+
+## Personal data and secrets
+
+The public summary is the website's `/privacy` page; update it when storage or retention changes.
+
+- Personal Nexon API keys: entered only on the one-time HTTPS page, checked against Nexon, Fernet-encrypted
+  with `MAPLE_KEY_SECRET`, tied to the KakaoTalk user id (never a nickname), never logged or passed to the LLM.
+  Keys unused for 90 days and link rows a day past expiry are purged daily (`maple_keys.purge_stale`).
+- `MAPLE_KEY_SECRET` lives in the server `.env` and the owner's password manager only. Backups strip it, so a
+  leaked backup does not expose the keys. Rotate it with `scripts/rotate_maple_key_secret.py [--apply]`.
+- `.env`, `data/*.db` and `~/bot-backups` are owner-only (600/700); the backup and deploy scripts use `umask 077`.
+- Raw chat logs are kept without a time limit unless `CHAT_LOG_RETENTION_DAYS` is set.

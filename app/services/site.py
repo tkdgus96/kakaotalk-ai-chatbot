@@ -274,6 +274,7 @@ h2.section{font-size:22px;margin:0 0 14px}
 .badge.n{background:color-mix(in srgb,var(--muted) 18%,transparent);color:var(--text)}
 .notice h3{margin:0 0 6px;font-size:17px}.notice p{margin:0;color:var(--muted);white-space:pre-line;font-size:15px}
 .empty{color:var(--muted);padding:24px 0}
+.privacy p{margin:6px 0;color:var(--muted);font-size:15px}.privacy a,footer a{text-decoration:underline}
 footer{border-top:1px solid var(--line);padding:28px 0 40px;color:var(--muted);font-size:13px}
 footer p{margin:3px 0}
 @media (max-width:760px){.hero{grid-template-columns:1fr}.hero-art{max-width:320px;width:100%;margin:0 auto;order:-1}}
@@ -312,7 +313,7 @@ def _layout(title: str, active: str, body: str, path: str = "/", og_image: str |
 <footer><div class="wrap">
 <p>© {now_kst().year} {BOT_NAME}</p>
 <p>This service is not associated with NEXON Korea. 이 서비스는 넥슨코리아와 관련이 없습니다.</p>
-<p>Data based on NEXON Open API.</p>
+<p>Data based on NEXON Open API. · <a href="/privacy">개인정보 처리 안내</a></p>
 </div></footer></body></html>"""
 
 
@@ -403,6 +404,65 @@ def render_commands() -> str:
     body = (f'<section class="page"><h1>명령어</h1><p class="sub">{total}개 기능. '
             f'예시처럼 자연스럽게 말해도 알아들어요.</p>{"".join(groups)}</section>')
     return _layout(f"{BOT_NAME}: 명령어", "commands", body, "/commands")
+
+
+PRIVACY_UPDATED = "2026년 12월 2일"
+GITHUB_ISSUES = "https://github.com/tkdgus96/kakaotalk-ai-chatbot/issues"
+
+# (title, [paragraph or bullet lines]). Every statement must match the code:
+# chat_log retention follows CHAT_LOG_RETENTION_DAYS (0 = no limit), Nexon keys
+# follow maple_keys.KEY_RETENTION_DAYS, images are cached 30 minutes in memory.
+_PRIVACY = (
+    ("어떤 정보를 저장하나요", (
+        "온반봇은 관리자가 승인한 카카오톡 방에서만 동작하고, 그 방에서 아래 정보를 저장해요.",
+        "• 대화 내용: 방 메시지 원문(나중에 \"그때 누가 뭐라고 했지\"를 찾기 위한 키워드 검색용)과 일정 분량마다 만든 대화 요약",
+        "• 사용자 구분 정보: 카카오톡이 주는 사용자 ID와 그동안 쓴 닉네임. 닉네임이 바뀌어도 같은 사람으로 알아보기 위해 써요",
+        "• 사람별 기억: 봇에게 알려 주거나 대화에서 드러난 취향·조건(예: 알레르기)",
+        "• 기능별 기록: 알림과 조건 알림, 보스 일정·드랍·정산, 더치페이, 게임 기록",
+        "• 넥슨 API 키: !내보스를 위해 직접 등록한 사람만. 암호화해서 저장해요",
+        "• 운영 기록: 요청 수, 처리 시간, 오류, 예상 비용. 서비스 점검과 비용 관리용이에요",
+    )),
+    ("얼마나 보관하나요", (
+        "• 넥슨 API 키: 90일 동안 !내보스를 쓰지 않으면 자동으로 지워요. 등록 링크 기록은 만료 다음 날 지워요",
+        "• 봇에게 보낸 사진: 그림 참고나 사진 설명을 위해 30분 동안 메모리에만 주소를 두고, 따로 저장하지 않아요",
+        "• 대화 내용과 사람별 기억: 지금은 기간 제한 없이 보관해요. 아래 방법으로 지우거나 삭제를 요청할 수 있어요",
+        "• 서버 백업: 매일 만들고 14일이 지나면 지워요. 백업에는 넥슨 키를 풀 수 있는 암호화 키를 넣지 않아요",
+    )),
+    ("직접 지우는 방법", (
+        "• !내보스 키삭제: 등록한 넥슨 API 키를 바로 지워요. 넥슨 Open API 사이트에서 애플리케이션을 지우면 키 자체가 폐기돼요",
+        "• !기억: 나에 대해 기억하는 내용을 보여줘요. !기억삭제 [키워드]로 지우고, !기억끄기로 새로 기억하지 않게 해요",
+        "• 그 밖의 대화 기록 삭제는 아래 문의처로 요청해 주세요",
+    )),
+    ("밖으로 보내는 정보", (
+        "답을 만들려고 필요한 만큼만 아래 서비스에 보내요. 넥슨 API 키는 넥슨 외에는 보내지 않아요.",
+        "• OpenAI: 질문과 관련 대화·기억(답변 생성), 그림 요청 문장과 참고 이미지(이미지 생성), 문장 안전성 검사",
+        "• 네이버 검색, 넥슨 Open API, 날씨·주가 등 정보 조회 서비스: 검색어와 조회할 대상",
+        "• Pollinations: OpenAI 이미지가 실패하거나 하루 한도를 넘었을 때만 그림 요청 문장",
+        "• Cloudflare: 이 홈페이지와 키 등록 페이지를 연결하는 터널. 전송 구간 암호화(HTTPS)를 Cloudflare가 처리해요",
+    )),
+    ("어떻게 보호하나요", (
+        "• 넥슨 API 키는 단톡방이 아니라 10분 동안 한 번만 쓸 수 있는 HTTPS 페이지에서만 받고, 넥슨에서 확인된 키만 암호화해서 저장해요",
+        "• 키는 카카오톡 사용자 ID에만 연결하고, 닉네임만으로는 등록하거나 꺼내 쓸 수 없어요",
+        "• 키는 AI 모델에 전달하지 않고, 로그에도 남기지 않아요. 키를 보여 주는 관리자 기능도 없어요",
+        "• 서버의 설정 파일, 데이터베이스, 백업은 서버 관리자 계정만 읽을 수 있어요",
+    )),
+)
+
+
+def render_privacy() -> str:
+    url = settings.bot_open_chat_url
+    open_chat = (f'<a href="{html.escape(url)}" target="_blank" rel="noopener">온반봇 1:1 오픈채팅</a>'
+                 if url else "온반봇 1:1 오픈채팅")
+    sections = []
+    for title, lines in _PRIVACY:
+        paras = "".join(f"<p>{html.escape(line)}</p>" for line in lines)
+        sections.append(f'<section class="group privacy"><h2>{title}</h2>{paras}</section>')
+    contact = (f'<section class="group privacy"><h2>문의</h2><p>{open_chat} 또는 '
+               f'<a href="{GITHUB_ISSUES}" target="_blank" rel="noopener">GitHub 이슈</a>로 알려 주세요.</p></section>')
+    body = (f'<section class="page"><h1>개인정보 처리 안내</h1>'
+            f'<p class="sub">{BOT_NAME}이 무엇을 저장하고 어떻게 지우는지 정리했어요. 최종 수정: {PRIVACY_UPDATED}</p>'
+            f'{"".join(sections)}{contact}</section>')
+    return _layout(f"{BOT_NAME}: 개인정보 처리 안내", "privacy", body, "/privacy")
 
 
 def render_notices(category: str | None, health: dict | None) -> str:

@@ -138,6 +138,13 @@ async def site_commands():
     return HTMLResponse(site.render_commands(), headers=_SITE_HEADERS)
 
 
+@router.get("/privacy", response_class=HTMLResponse)
+async def site_privacy():
+    from app.services import site
+
+    return HTMLResponse(site.render_privacy(), headers=_SITE_HEADERS)
+
+
 @router.get("/notices", response_class=HTMLResponse)
 async def site_notices(category: str | None = None):
     from app.services import site

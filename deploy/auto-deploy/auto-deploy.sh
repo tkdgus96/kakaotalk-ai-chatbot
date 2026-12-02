@@ -9,6 +9,7 @@
 #
 # A commit message containing "[skip deploy]" is not deployed.
 set -uo pipefail
+umask 077   # backups are readable by the owner only
 
 # git reset during a rollback may rewrite this file while bash is still reading it,
 # so run from a copy outside the repo.
@@ -65,7 +66,8 @@ SUBJECTS=$(git log --format='- %h %s' "$OLD..$NEW" | head -10)
 TS=$(date +%Y%m%d-%H%M%S)
 mkdir -p "$BACKUPS/$TS"
 cp -a data/boss_bot.db "$BACKUPS/$TS/" 2>/dev/null
-cp -a .env "$BACKUPS/$TS/env"
+grep -v "^MAPLE_KEY_SECRET=" .env > "$BACKUPS/$TS/env"   # never next to the encrypted keys
+chmod 700 "$BACKUPS" "$BACKUPS/$TS"
 [ -d chroma_db ] && tar -C . -czf "$BACKUPS/$TS/chroma_db.tar.gz" chroma_db 2>/dev/null
 echo "$OLD" > "$BACKUPS/$TS/HEAD"
 ls -1dt "$BACKUPS"/20*/ 2>/dev/null | tail -n +$((KEEP_BACKUPS + 1)) | xargs -r rm -rf

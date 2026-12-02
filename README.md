@@ -128,6 +128,7 @@ python main.py              # http://localhost:8000
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | API, 메모리 구조, Iris 브리지, 보스 명령, 운영 리포트 |
 | [deploy/iris/README.md](deploy/iris/README.md) | redroid와 Iris로 카카오톡 연결하기 |
 | [deploy/auto-deploy/README.md](deploy/auto-deploy/README.md) | `main`에 푸시하면 서버가 받아 가는 자동 배포 |
+| [개인정보 처리 안내](https://onbanbot.com/privacy) | 무엇을 저장하고 어떻게 지우는지, 넥슨 API 키 보관 방식 |
 | [CLAUDE.md](CLAUDE.md) | 코드 구조와 주의할 점 (영문) |
 
 ## 라이선스
