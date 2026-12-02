@@ -4,10 +4,12 @@ from langchain_core.tools import tool
 from app.config import settings
 from app.dependencies import logger
 from app.services.image_service import (
+    BLOCKED_REPLY,
     collect_generated_image,
     generate_image_b64,
     generate_image_ref_b64,
     get_recent_room_image,
+    is_prompt_flagged,
 )
 
 
@@ -23,6 +25,9 @@ async def generate_image(prompt: str, config: RunnableConfig, use_reference: boo
 
     이미지는 이 도구가 방으로 직접 전송한다. 호출 후에는 짧은 코멘트만 답하면 된다."""
     room_id = int((config or {}).get("configurable", {}).get("room_id", settings.playground_room_id))
+    if await is_prompt_flagged(prompt):
+        logger.info("generate_image room_id=%s blocked by moderation", room_id)
+        return f"{BLOCKED_REPLY} (이 문장을 그대로 사용자에게 전해줘. 다시 시도하라고 하지 마.)"
     ref_url = get_recent_room_image(room_id) if use_reference else None
     b64 = await generate_image_ref_b64(prompt, ref_url) if ref_url else None
     ref_used = bool(b64)

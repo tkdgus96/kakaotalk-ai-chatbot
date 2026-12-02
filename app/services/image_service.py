@@ -132,17 +132,42 @@ async def describe_image(url: str, question: str) -> str | None:
         return None
 
 
+# Categories that block a generation prompt. Plain "violence" and "harassment"
+# are left out on purpose: game scenes ("검은마법사와 싸우는 캐릭터") score 0.2-0.4
+# on violence and got blocked at random. The OpenAI image models run their own
+# safety check on top of this one.
+BLOCKED_CATEGORIES = {
+    "sexual", "sexual/minors", "self-harm", "self-harm/intent", "self-harm/instructions",
+    "violence/graphic", "hate", "hate/threatening", "harassment/threatening", "illicit/violent",
+}
+_flag_cache: dict[str, bool] = {}
+
+
 async def is_prompt_flagged(prompt: str) -> bool:
-    """Run OpenAI moderation on a generation prompt; True if disallowed."""
+    """True if OpenAI moderation puts the prompt in a BLOCKED_CATEGORIES category."""
     if not settings.openai_api_key:
         return False
+    if prompt in _flag_cache:
+        return _flag_cache[prompt]
     try:
         client = AsyncOpenAI(api_key=settings.openai_api_key)
         res = await client.moderations.create(model="omni-moderation-latest", input=prompt)
-        return bool(res.results and res.results[0].flagged)
+        if not res.results:
+            return False
+        cats = res.results[0].categories.model_dump(by_alias=True)
+        hits = sorted(k for k, v in cats.items() if v and k in BLOCKED_CATEGORIES)
+        if hits:
+            logger.info("image prompt blocked: %s", ",".join(hits))
+        if len(_flag_cache) > 200:
+            _flag_cache.clear()
+        _flag_cache[prompt] = bool(hits)
+        return bool(hits)
     except Exception as e:
         logger.warning("moderation check failed (allowing): %s", e)
         return False
+
+
+BLOCKED_REPLY = "이 내용은 안전 정책 때문에 그릴 수 없어. 표현을 조금 바꿔서 다시 부탁해줘."
 
 
 async def generate_image_ref_b64(prompt: str, ref_url: str) -> str | None:
@@ -392,6 +417,8 @@ async def handle_image_command(name: str, args: list[str]) -> tuple[str, list[st
     if name == "!그림":
         if not query:
             return ("사용법: !그림 [설명]  예) !그림 노을 지는 바다 픽셀아트", [])
+        if await is_prompt_flagged(query):
+            return (BLOCKED_REPLY, [])
         b64 = await generate_image_b64(query)
         if not b64:
             return ("이미지 생성에 실패했어. 잠시 후 다시 시도해줘.", [])
