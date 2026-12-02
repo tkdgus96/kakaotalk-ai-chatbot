@@ -31,8 +31,12 @@ PRICING = {
 }
 IMAGE_PRICING = {
     "gpt-image-1": 0.04,
-    # gpt-image-2: price not confirmed yet; same estimate as gpt-image-1 until checked.
-    "gpt-image-2": 0.04,
+    # gpt-image-2 per 1024x1024 output by quality (third-party estimates from
+    # OpenAI's calculator, not list prices). Plain key = unknown quality.
+    "gpt-image-2": 0.053,
+    "gpt-image-2:low": 0.006,
+    "gpt-image-2:medium": 0.053,
+    "gpt-image-2:high": 0.211,
     "gpt-image-1-mini": 0.005,
     "pollinations": 0.0,  # free provider
     "gemini-2.5-flash-image": 0.039,  # ~0.039/image; free tier available
@@ -84,9 +88,20 @@ def record_usage(
         logger.warning("record_usage failed: %s", e)
 
 
-def record_image_usage(model: str, room_id: int | None = None, sender: str | None = None) -> None:
+# Each reference image is billed as image input tokens (~1-2k tokens at $8/M).
+REF_IMAGE_COST = 0.01
+PAID_IMAGE_MODELS_PREFIX = ("gpt-image", "gemini")
+
+
+def record_image_usage(
+    model: str, room_id: int | None = None, sender: str | None = None,
+    quality: str | None = None, refs: int = 0,
+) -> None:
     try:
-        cost = IMAGE_PRICING.get(model, _DEFAULT_IMAGE_COST)
+        cost = IMAGE_PRICING.get(f"{model}:{quality}") if quality else None
+        if cost is None:
+            cost = IMAGE_PRICING.get(model, _DEFAULT_IMAGE_COST)
+        cost += REF_IMAGE_COST * refs
         with get_conn() as conn:
             conn.execute(
                 "INSERT INTO llm_usage (room_id, sender, kind, model, est_cost_usd, created_at) "
@@ -166,6 +181,22 @@ def allow(scope_key: str, window_key: str, limit: int) -> bool:
     except Exception as e:
         logger.warning("rate limit check failed (allowing): %s", e)
         return True
+
+
+def paid_images_today() -> int:
+    """Paid image generations recorded today (KST), for the bot-wide daily cap."""
+    day = now_kst().strftime("%Y-%m-%d")
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM llm_usage WHERE kind='image_gen' AND created_at >= ? "
+                "AND (" + " OR ".join("model LIKE ?" for _ in PAID_IMAGE_MODELS_PREFIX) + ")",
+                (day, *[f"{p}%" for p in PAID_IMAGE_MODELS_PREFIX]),
+            ).fetchone()
+        return int(row["n"])
+    except Exception as e:
+        logger.warning("paid image count failed: %s", e)
+        return 0
 
 
 def allow_image_gen(sender: str, limit: int) -> bool:
