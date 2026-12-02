@@ -128,6 +128,11 @@ async def main():
         settings.prompt_variant_overrides[settings.playground_room_id] = args.variant
         print(f"(Using prompt variant: {args.variant})\n")
 
+    # Create tables (llm_usage etc.) so token usage of the run is recorded.
+    from app.boss.db import init_schema
+
+    init_schema()
+
     cases = load_cases(args.filter)
     if not cases:
         print("No cases matched.")

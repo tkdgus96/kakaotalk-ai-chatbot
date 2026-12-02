@@ -54,6 +54,7 @@ class Settings:
     chat_model: str
     fact_model: str
     fallback_model: str
+    llm_reasoning_effort: str
     enable_model_routing: bool
     light_model: str
     image_gen_model: str
@@ -144,6 +145,10 @@ settings = Settings(
     fact_model=os.getenv("FACT_MODEL", "gpt-4o-mini"),
     # Tried when the primary chat call raises (rate limit/outage). Empty = off.
     fallback_model=os.getenv("LLM_FALLBACK_MODEL", ""),
+    # Reasoning effort for GPT-5/GPT-6 models. "none" keeps tool calling on the
+    # chat completions API (GPT-6 rejects tools + reasoning there) and adds no
+    # hidden reasoning tokens. Empty = let the API decide.
+    llm_reasoning_effort=os.getenv("LLM_REASONING_EFFORT", "none").strip(),
     enable_model_routing=os.getenv("ENABLE_MODEL_ROUTING", "true").lower() in {"1", "true", "yes", "on"},
     light_model=os.getenv("LIGHT_MODEL", "gpt-4o-mini"),
     image_gen_model=os.getenv("IMAGE_GEN_MODEL", "gpt-image-2"),

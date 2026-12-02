@@ -55,3 +55,20 @@ class DateCalcTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReasoningModelFactoryTests(unittest.TestCase):
+    def test_reasoning_effort_only_for_reasoning_models(self):
+        from unittest.mock import patch
+
+        from app.config import settings
+        from app.llm_factory import make_chat_model
+
+        with patch.object(settings, "llm_reasoning_effort", "none"):
+            self.assertEqual(make_chat_model("gpt-6-luna", temperature=0.7).reasoning_effort, "none")
+            self.assertEqual(make_chat_model("gpt-6-luna", temperature=0.7).temperature, 0.7)
+            self.assertIsNone(make_chat_model("gpt-4o", temperature=0.7).reasoning_effort)
+        with patch.object(settings, "llm_reasoning_effort", "low"):
+            m = make_chat_model("gpt-6.1-terra", temperature=0.7)
+            self.assertEqual(m.reasoning_effort, "low")
+            self.assertIsNone(m.temperature)
