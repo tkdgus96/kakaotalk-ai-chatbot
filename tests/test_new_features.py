@@ -218,8 +218,10 @@ class MapleWatchTests(TempDbCase):
         self.assertEqual(rf.rooms_with(rf.MAPLE_NOTICE), [4])
         with patch.object(settings, "admin_senders", set()), patch.object(settings, "admin_room_id", 0), \
                 patch.object(settings, "maple_key_secret", ""):
-            denied = asyncio.run(mw.handle_maple_command(4, "a", "!내보스", []))
+            denied = asyncio.run(mw.handle_maple_command(4, "a", "!내보스", [], 11))
+            no_id = asyncio.run(mw.handle_maple_command(4, "a", "!내보스", []))
         self.assertIn("MAPLE_KEY_SECRET", denied)
+        self.assertIn("사용자 정보를 확인할 수 없어서", no_id)
 
 
 class RoomFeatureTests(TempDbCase):
@@ -354,6 +356,23 @@ class MapleKeyTests(TempDbCase):
         self.assertIn("지웠어요", self.command(["키삭제"]))
         self.assertIsNone(mk.get_key("id:7"))
 
+    def test_retention_purge_and_last_used(self):
+        from datetime import timedelta
+
+        from app.services import maple_keys as mk
+
+        token = self.token(self.command(sender_id=9))  # a user without a key gets a link
+        mk.save_key("id:7", "철수", "k7", 1)
+        mk.save_key("id:8", "영희", "k8", 1)
+        later = mk.now_kst() + timedelta(days=mk.KEY_RETENTION_DAYS - 1)
+        with patch.object(mk, "now_kst", return_value=later):
+            self.assertEqual(mk.get_key("id:7"), "k7")  # used: keeps it alive
+        far = later + timedelta(days=2)
+        self.assertEqual(mk.purge_stale(far), (1, 1))
+        self.assertEqual(mk.get_key("id:7"), "k7")
+        self.assertIsNone(mk.get_key("id:8"))
+        self.assertIsNone(mk.load_link(token))
+
     def test_http_base_url_blocks_links(self):
         with patch.object(settings, "public_base_url", "http://1.2.3.4:8000"):
             self.assertIn("https", self.command())
@@ -471,3 +490,36 @@ class BossStatusFormatTests(unittest.TestCase):
         text = mw.format_boss_status([row], NOW)
         self.assertIn("이번 주 끝", text)
         self.assertNotIn("남음: x", text)
+
+
+class RotateSecretTests(unittest.TestCase):
+    def test_rotate_rows(self):
+        import sqlite3
+
+        from cryptography.fernet import Fernet
+
+        from scripts.rotate_maple_key_secret import rotate_rows
+
+        old, new = Fernet(Fernet.generate_key()), Fernet(Fernet.generate_key())
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE maple_api_key (user_key TEXT PRIMARY KEY, key_enc TEXT)")
+        conn.execute("INSERT INTO maple_api_key VALUES ('id:1', ?)", (old.encrypt(b"k1").decode(),))
+        self.assertEqual(rotate_rows(conn, old, new, apply=False), (1, 0))
+        enc = conn.execute("SELECT key_enc FROM maple_api_key").fetchone()[0]
+        self.assertEqual(old.decrypt(enc.encode()), b"k1")  # dry run wrote nothing
+        rotate_rows(conn, old, new, apply=True)
+        enc = conn.execute("SELECT key_enc FROM maple_api_key").fetchone()[0]
+        self.assertEqual(new.decrypt(enc.encode()), b"k1")
+
+    def test_unreadable_row_blocks_rotation(self):
+        import sqlite3
+
+        from cryptography.fernet import Fernet
+
+        from scripts.rotate_maple_key_secret import rotate_rows
+
+        old, new = Fernet(Fernet.generate_key()), Fernet(Fernet.generate_key())
+        conn = sqlite3.connect(":memory:")
+        conn.execute("CREATE TABLE maple_api_key (user_key TEXT PRIMARY KEY, key_enc TEXT)")
+        conn.execute("INSERT INTO maple_api_key VALUES ('id:1', ?)", (new.encrypt(b"k").decode(),))
+        self.assertEqual(rotate_rows(conn, old, new, apply=True), (0, 1))

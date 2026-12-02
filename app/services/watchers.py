@@ -6,6 +6,7 @@
 - Stock condition alerts: every 5 minutes
 - Rain condition alerts: each alert's own hour
 - Patch notes after a deploy: checked every 10 minutes
+- Stale personal Nexon keys and old key links: purged daily at 04:00
 """
 
 from __future__ import annotations
@@ -15,12 +16,13 @@ import time
 
 from app.boss.utils.week import now_kst
 from app.dependencies import logger
-from app.services import condition_alerts, maple_watch, patch_notes
+from app.services import condition_alerts, maple_keys, maple_watch, patch_notes
 
 TICK_SECONDS = 60
 NOTICE_EVERY = 600
 STOCK_EVERY = 300
 PATCH_EVERY = 600
+PURGE_HOUR = 4
 EVENT_HOUR = 10
 BOSS_WEEKDAY, BOSS_HOUR = 2, 21  # Wednesday 21:00
 
@@ -62,6 +64,8 @@ class FeatureWatcher:
         if self._due("stock", STOCK_EVERY):
             await self._step("stock", condition_alerts.check_stock_alerts(now))
         await self._step("rain", condition_alerts.check_rain_alerts(now))
+        if now.hour >= PURGE_HOUR and self._once_a_day("purge_keys", day):
+            await self._step("purge_keys", asyncio.to_thread(maple_keys.purge_stale, now))
         if self._due("patch", PATCH_EVERY):
             await self._step("patch", patch_notes.maybe_announce(now))
 

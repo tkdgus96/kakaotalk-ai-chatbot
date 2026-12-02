@@ -367,7 +367,12 @@ async def _my_bosses_command(room_id: int, sender: str, sender_id: int | None, a
     from app.services import maple_keys
     from app.services.report_service import is_admin
 
-    ukey = maple_keys.user_key(room_id, sender, sender_id)
+    ukey = maple_keys.user_key(sender_id)
+    if ukey is None:
+        # No stable KakaoTalk user id (e.g. the legacy /chat bridge): never tie a key to a nickname.
+        if is_admin(room_id, sender) and not (args and args[0] in ("키삭제", "삭제", "등록", "키등록")):
+            return await my_boss_status()
+        return "카카오톡 사용자 정보를 확인할 수 없어서 개인 키를 쓸 수 없어요. 잠시 후 다시 시도해 주세요."
     if args and args[0] in ("키삭제", "삭제"):
         if maple_keys.delete_key(ukey):
             return "등록한 넥슨 API 키를 지웠어요. 넥슨 사이트에서 애플리케이션을 삭제하면 키 자체도 폐기돼요."

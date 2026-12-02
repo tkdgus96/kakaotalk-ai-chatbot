@@ -15,7 +15,7 @@ from app.services.iris_service import IrisClient, run_outbox_sender, seed_room_m
 # Paths that may be reached from the internet through the Cloudflare tunnel.
 # Everything else (/chat, /iris, /bot/outbox, /debug ...) is for the local bridge only.
 PUBLIC_PATH_PREFIXES = ("/s/", "/maple/key/", "/site/")
-PUBLIC_EXACT_PATHS = ("/", "/commands", "/notices")  # website (app/services/site.py)
+PUBLIC_EXACT_PATHS = ("/", "/commands", "/notices", "/privacy")  # website (app/services/site.py)
 # Cloudflare sets these on every proxied request; a client cannot remove them.
 _TUNNEL_HEADERS = ("cf-ray", "cf-connecting-ip")
 
