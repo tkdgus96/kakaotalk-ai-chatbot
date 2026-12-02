@@ -38,7 +38,7 @@ app/
     patch_notes.py      # bot update announcements after a deploy
     room_access.py      # !사용신청 / !방승인 / !사용시작 room approval
     report_service.py   # ops report
-  tools/                # 46 LangChain tools, registered in tools/__init__.py
+  tools/                # 47 LangChain tools, registered in tools/__init__.py
 langgraph.json          # LangGraph dev config (registers graph as "agent")
 main.py                 # FastAPI entrypoint (uvicorn main:app)
 ```
