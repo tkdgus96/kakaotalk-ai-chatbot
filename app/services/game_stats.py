@@ -6,16 +6,20 @@ We count success/fail from the raw chat log (FTS) to produce per-member
 plays / wins / win-rate leaderboards — a group-native stat no general
 chatbot can do. (KakaoTalk doesn't post per-game attempt counts, so a "play"
 = one success or fail message that day.)
+
+Members rename themselves daily, so results are credited per user id through
+room_stats.Resolver (same rule as the chat statistics) and shown under the
+member's latest nickname.
 """
 
 from __future__ import annotations
 
-from datetime import timedelta
+from collections import Counter
+from datetime import datetime, timedelta
 
-from app.boss.db import get_conn
 from app.boss.utils.week import now_kst
 from app.chat_log import _ensure_fts_available
-from app.config import settings
+from app.services import room_stats
 
 GAME_COMMANDS = {"!기록", "!단어기록", "!챌린지기록", "!게임기록", "!랭킹", "!내기록"}
 
@@ -26,42 +30,27 @@ _GAMES = {
 }
 
 
-def _bot_names() -> set[str]:
-    return set(settings.iris_self_names) | {"Iris", "온반봇"}
-
-
-def _count_by_sender(room_id: int, like: str, since_days: int | None) -> dict[str, int]:
-    if not _ensure_fts_available():
-        return {}
-    params: list = [str(room_id), f"%{like}%"]
-    date_clause = ""
-    if since_days:
-        params.append((now_kst() - timedelta(days=since_days)).isoformat())
-        date_clause = " AND created_at >= ?"
-    try:
-        with get_conn() as conn:
-            rows = conn.execute(
-                "SELECT sender, COUNT(*) c FROM chat_log_fts "
-                "WHERE room_id=? AND content LIKE ?" + date_clause + " GROUP BY sender",
-                params,
-            ).fetchall()
-    except Exception:
-        return {}
-    bots = _bot_names()
-    return {r["sender"]: int(r["c"]) for r in rows if r["sender"] and r["sender"] not in bots}
+def _since(since_days: int | None) -> datetime:
+    if not since_days:
+        return datetime(2000, 1, 1, tzinfo=now_kst().tzinfo)
+    return now_kst() - timedelta(days=since_days)
 
 
 def stats(room_id: int, game_key: str, since_days: int | None = None) -> list[dict]:
-    """Per-member [{sender, wins, plays, rate}] sorted by wins then rate."""
+    """Per-member [{key, sender, wins, plays, rate}] sorted by wins then rate."""
+    if not _ensure_fts_available():
+        return []
     success_sub, fail_sub = _GAMES[game_key]
-    wins = _count_by_sender(room_id, success_sub, since_days)
-    fails = _count_by_sender(room_id, fail_sub, since_days)
-    members = set(wins) | set(fails)
+    res = room_stats.load_resolver(room_id)
+    start, end = _since(since_days), now_kst() + timedelta(days=1)
+    wins = Counter(m.key for m in room_stats.messages(room_id, start, end, res, like=success_sub))
+    fails = Counter(m.key for m in room_stats.messages(room_id, start, end, res, like=fail_sub))
     out = []
-    for m in members:
-        w = wins.get(m, 0)
-        plays = w + fails.get(m, 0)
-        out.append({"sender": m, "wins": w, "plays": plays, "rate": (w / plays) if plays else 0.0})
+    for key in set(wins) | set(fails):
+        w = wins.get(key, 0)
+        plays = w + fails.get(key, 0)
+        out.append({"key": key, "sender": res.name(key), "wins": w, "plays": plays,
+                    "rate": (w / plays) if plays else 0.0})
     out.sort(key=lambda d: (d["wins"], d["rate"]), reverse=True)
     return out
 
@@ -90,18 +79,22 @@ def _parse_period(args: list[str]) -> tuple[int | None, str]:
     return None, "전체"
 
 
-def _my_line(room_id: int, sender: str, game_key: str, game_label: str, since, period_label) -> str:
+def _my_line(room_id: int, key: str, game_key: str, game_label: str, since, period_label) -> str:
     for r in stats(room_id, game_key, since):
-        if r["sender"] == sender:
+        if r["key"] == key:
             return f"{game_label}: {r['wins']}승/{r['plays']}판 (승률 {round(r['rate'] * 100)}%)"
     return f"{game_label}: 기록 없음"
 
 
-def handle_game_command(room_id: int, sender: str, name: str, args: list[str]) -> str | None:
+def handle_game_command(room_id: int, sender: str, name: str, args: list[str],
+                        user_id: int | None = None) -> str | None:
+    if name not in GAME_COMMANDS:
+        return None
     since, label = _parse_period(args)
     if name == "!내기록":
-        word = _my_line(room_id, sender, "단어", "오늘의 단어", since, label)
-        chal = _my_line(room_id, sender, "챌린지", "오늘의 챌린지", since, label)
+        key = room_stats.user_key(user_id, sender)
+        word = _my_line(room_id, key, "단어", "오늘의 단어", since, label)
+        chal = _my_line(room_id, key, "챌린지", "오늘의 챌린지", since, label)
         return f"[{sender} 게임 기록 ({label})]\n{word}\n{chal}"
     if name == "!단어기록":
         return _format_board(f"오늘의 단어 랭킹 ({label})", stats(room_id, "단어", since))

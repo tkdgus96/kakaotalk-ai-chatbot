@@ -47,6 +47,20 @@ class GameStatsTests(unittest.TestCase):
         self.assertIn("bob", mine)
         self.assertIn("100%", mine)
 
+    def test_renamed_member_is_one_row(self):
+        from app.user_identity import record_alias
+
+        record_alias(1, 7, "철수(70.1)", "2026-08-28T09:00:00")
+        record_alias(1, 7, "철수(70.1)", "2026-08-28T23:00:00")
+        record_alias(1, 7, "철수(69.8)", "2026-08-29T09:00:00")
+        record_alias(1, 7, "철수(69.8)", "2026-08-29T23:00:00")
+        add_chat_log(1, "철수(70.1)", "오늘의 단어 맞히기 성공!", "2026-08-28T12:00:00")
+        add_chat_log(1, "철수(69.8)", "오늘의 단어 맞히기 실패!", "2026-08-29T12:00:00")
+        row = next(r for r in gs.stats(1, "단어") if r["key"] == "id:7")
+        self.assertEqual((row["sender"], row["wins"], row["plays"]), ("철수(69.8)", 1, 2))
+        mine = gs.handle_game_command(1, "철수(69.8)", "!내기록", [], user_id=7)
+        self.assertIn("1승/2판", mine)
+
     def test_unknown_command(self):
         self.assertIsNone(gs.handle_game_command(1, "a", "!보스매주", ["검마"]))
 
