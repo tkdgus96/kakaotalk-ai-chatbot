@@ -88,7 +88,7 @@ async def _download_b64(url: str, timeout: float = 20.0) -> tuple[str, str] | No
 
 def _to_send_jpeg_b64(raw: bytes, max_dim: int = 1280, quality: int = 85) -> str:
     """Re-encode to a reasonably sized JPEG for reliable KakaoTalk delivery.
-    Large PNGs (gpt-image-1) / news photos can silently fail to send otherwise.
+    Large PNGs (gpt-image) / news photos can silently fail to send otherwise.
     Falls back to raw base64 if Pillow can't decode it."""
     try:
         from PIL import Image
@@ -170,47 +170,65 @@ async def is_prompt_flagged(prompt: str) -> bool:
 BLOCKED_REPLY = "이 내용은 안전 정책 때문에 그릴 수 없어. 표현을 조금 바꿔서 다시 부탁해줘."
 
 
-async def generate_image_ref_b64(prompt: str, ref_url: str) -> str | None:
-    """Generate an image that references an attached image (e.g. 'draw party
-    members eating THIS item'), so the model actually sees the reference.
-    Provider = settings.image_ref_provider (gemini | openai); Gemini 2.5 Flash
-    Image is cheap/free, OpenAI gpt-image-1 is the paid fallback."""
-    if await is_prompt_flagged(prompt):
-        logger.info("ref image prompt blocked by moderation")
-        return None
-    got = await _download_bytes(ref_url)
-    if not got:
-        return None
-    raw, mime = got
+def paid_allowed() -> bool:
+    """OpenAI image calls are allowed: key present and the bot-wide daily cap not reached."""
+    if not settings.openai_api_key:
+        return False
+    from app.services.usage_service import paid_images_today
 
-    provider = settings.image_ref_provider
-    if provider == "gemini" and settings.gemini_api_key:
-        b64 = await _gen_gemini_ref_b64(prompt, raw, mime)
+    return paid_images_today() < settings.image_paid_daily_limit
+
+
+async def download_reference(url: str) -> tuple[bytes, str] | None:
+    return await _download_bytes(url)
+
+
+async def generate_image_ref_b64(prompt: str, refs: list[tuple[bytes, str]]) -> str | None:
+    """Generate an image that follows one or more reference images (an attached
+    photo, a MapleStory character sprite, a searched picture of a boss ...).
+    Provider = settings.image_ref_provider (openai | gemini). Always paid, so
+    it respects the bot-wide daily cap; returns None when refused or failed."""
+    if not refs or await is_prompt_flagged(prompt):
+        return None
+    if not paid_allowed():
+        logger.info("ref image skipped: paid daily cap reached")
+        return None
+    if settings.image_ref_provider == "gemini" and settings.gemini_api_key:
+        b64 = await _gen_gemini_ref_b64(prompt, refs[0][0], refs[0][1])
         if b64:
             return b64
         logger.info("gemini ref gen failed; falling back to openai")
-    return await _gen_openai_ref_b64(prompt, raw)
+    return await _gen_openai_ref_b64(prompt, [raw for raw, _ in refs])
 
 
-async def _gen_openai_ref_b64(prompt: str, raw: bytes) -> str | None:
+def _png_file(raw: bytes, name: str) -> io.BytesIO:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    im = Image.open(io.BytesIO(raw))
+    if im.mode in ("RGBA", "LA", "P"):
+        im = im.convert("RGBA")
+        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        im = Image.alpha_composite(bg, im)
+    im.convert("RGB").save(buf, format="PNG")
+    buf.seek(0)
+    buf.name = name
+    return buf
+
+
+async def _gen_openai_ref_b64(prompt: str, raws: list[bytes]) -> str | None:
     if not settings.openai_api_key:
         return None
     try:
-        from PIL import Image
-
-        # gpt-image-1 edit wants a real image file; normalize to PNG.
-        buf = io.BytesIO()
-        Image.open(io.BytesIO(raw)).convert("RGB").save(buf, format="PNG")
-        buf.seek(0)
-        buf.name = "reference.png"
-
+        files = [_png_file(raw, f"reference{i}.png") for i, raw in enumerate(raws[:4])]
         client = AsyncOpenAI(api_key=settings.openai_api_key)
         res = await client.images.edit(
-            model=settings.image_gen_ref_model, image=buf, prompt=prompt, size="1024x1024", n=1
+            model=settings.image_gen_ref_model, image=files if len(files) > 1 else files[0],
+            prompt=prompt, size="1024x1024", quality=settings.image_quality, n=1,
         )
         from app.services.usage_service import record_image_usage
 
-        record_image_usage(settings.image_gen_ref_model)
+        record_image_usage(settings.image_gen_ref_model, quality=settings.image_quality, refs=len(files))
         item = res.data[0]
         b64 = getattr(item, "b64_json", None)
         if b64:
@@ -281,19 +299,24 @@ async def _gen_gemini_ref_b64(prompt: str, raw: bytes, mime: str) -> str | None:
 
 
 async def generate_image_b64(prompt: str) -> str | None:
-    """Plain text→image. Provider = settings.image_gen_provider
-    (pollinations | openai). Pollinations is free (no key); OpenAI
-    gpt-image-1-mini is the paid fallback."""
+    """Plain text -> image. Provider = settings.image_gen_provider (openai |
+    pollinations). OpenAI (gpt-image-2, IMAGE_QUALITY) is used while the bot-wide
+    daily cap allows it; Pollinations (free, lower quality) is the fallback."""
     if await is_prompt_flagged(prompt):
         logger.info("image prompt blocked by moderation")
         return None
-
-    if settings.image_gen_provider == "pollinations":
-        b64 = await _gen_pollinations_b64(await _english_image_prompt(prompt))
+    order = ["openai", "pollinations"] if settings.image_gen_provider == "openai" else ["pollinations", "openai"]
+    for provider in order:
+        if provider == "openai":
+            if not paid_allowed():
+                continue
+            b64 = await _gen_openai_b64(prompt)
+        else:
+            b64 = await _gen_pollinations_b64(await _english_image_prompt(prompt))
         if b64:
             return b64
-        logger.info("pollinations gen failed; falling back to openai")
-    return await _gen_openai_b64(prompt)
+        logger.info("%s image gen failed; trying the next provider", provider)
+    return None
 
 
 _HANGUL_RE = re.compile(r"[\u3131-\u318e\uac00-\ud7a3]")
@@ -362,12 +385,13 @@ async def _gen_openai_b64(prompt: str) -> str | None:
     try:
         client = AsyncOpenAI(api_key=settings.openai_api_key)
         res = await client.images.generate(
-            model=settings.image_gen_model, prompt=prompt, size="1024x1024", n=1
+            model=settings.image_gen_model, prompt=prompt, size="1024x1024",
+            quality=settings.image_quality, n=1,
         )
         item = res.data[0]
         from app.services.usage_service import record_image_usage
 
-        record_image_usage(settings.image_gen_model)
+        record_image_usage(settings.image_gen_model, quality=settings.image_quality)
         b64 = getattr(item, "b64_json", None)
         if b64:
             return _to_send_jpeg_b64(base64.b64decode(b64))

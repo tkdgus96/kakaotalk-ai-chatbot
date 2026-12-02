@@ -85,6 +85,8 @@ class Settings:
     cost_report_hour: int
     enable_health_monitor: bool
     image_gen_daily_limit: int
+    image_quality: str
+    image_paid_daily_limit: int
     chat_per_min_limit: int
     chat_log_retention_days: int
     admin_room_id: int
@@ -152,7 +154,7 @@ settings = Settings(
     # every other image-conditioned provider is similarly paid — so defaulting to
     # gemini would just 429→fall back to openai each call. Flip IMAGE_REF_PROVIDER
     # to gemini once billing is enabled. Both fall back to the OpenAI models above.
-    image_gen_provider=os.getenv("IMAGE_GEN_PROVIDER", "pollinations"),
+    image_gen_provider=os.getenv("IMAGE_GEN_PROVIDER", "openai"),
     image_ref_provider=os.getenv("IMAGE_REF_PROVIDER", "openai"),
     gemini_api_key=os.getenv("GEMINI_API_KEY") or None,
     gemini_image_model=os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image"),
@@ -182,6 +184,10 @@ settings = Settings(
     cost_report_hour=int(os.getenv("COST_REPORT_HOUR", "9")),
     enable_health_monitor=os.getenv("ENABLE_HEALTH_MONITOR", "true").lower() in {"1", "true", "yes", "on"},
     image_gen_daily_limit=int(os.getenv("IMAGE_GEN_DAILY_LIMIT", "15")),
+    # gpt-image quality: low (~$0.006/image) | medium (~$0.05) | high (~$0.21), 1024x1024
+    image_quality=os.getenv("IMAGE_QUALITY", "low"),
+    # Paid (OpenAI) images per day for the whole bot; past it, plain requests use Pollinations.
+    image_paid_daily_limit=int(os.getenv("IMAGE_PAID_DAILY_LIMIT", "30")),
     chat_per_min_limit=int(os.getenv("CHAT_PER_MIN_LIMIT", "8")),
     chat_log_retention_days=int(os.getenv("CHAT_LOG_RETENTION_DAYS", "0")),
     admin_room_id=int(os.getenv("ADMIN_ROOM_ID", "0")),
