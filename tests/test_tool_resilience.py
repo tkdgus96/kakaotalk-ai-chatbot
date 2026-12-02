@@ -54,7 +54,7 @@ class ToolResilienceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("우리 방 이야기", answer)
 
     async def test_chat_participation_merges_nicknames(self):
-        from app.tools.chat_history import chat_participation
+        from app.tools.chat_history import chat_stats
         from app.user_identity import record_alias
 
         day = now_kst().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -68,7 +68,7 @@ class ToolResilienceTests(unittest.IsolatedAsyncioTestCase):
                        (5, "철수(70.1)"), (6, "영희"), (6, "온반봇"), (6, "Iris"), (6, "봇계정")):
             add_chat_log(5, who, "hi", at(h))
         with patch("app.services.iris_service.get_bot_user_id", return_value=99):
-            answer = await chat_participation.ainvoke({"period": "오늘"}, config={"configurable": {"room_id": 5}})
+            answer = await chat_stats.ainvoke({"period": "오늘"}, config={"configurable": {"room_id": 5}})
         self.assertIn("메시지 6개 · 3명", answer)
         self.assertIn("1. 철수(69.8) - 4개 (66.7%)", answer)  # both of user 1's nicknames
         self.assertIn("철수(70.1) - 1개", answer)             # user 2, who reused the old nickname

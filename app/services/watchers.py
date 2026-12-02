@@ -7,6 +7,7 @@
 - Rain condition alerts: each alert's own hour
 - Patch notes after a deploy: checked every 10 minutes
 - Stale personal Nexon keys and old key links: purged daily at 04:00
+- Weekly room report (`!방리포트 켜기`): Monday 10:00
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import time
 
 from app.boss.utils.week import now_kst
 from app.dependencies import logger
-from app.services import condition_alerts, maple_keys, maple_watch, patch_notes
+from app.services import condition_alerts, maple_keys, maple_watch, patch_notes, room_stats
 
 TICK_SECONDS = 60
 NOTICE_EVERY = 600
@@ -66,6 +67,9 @@ class FeatureWatcher:
         await self._step("rain", condition_alerts.check_rain_alerts(now))
         if now.hour >= PURGE_HOUR and self._once_a_day("purge_keys", day):
             await self._step("purge_keys", asyncio.to_thread(maple_keys.purge_stale, now))
+        if (now.weekday() == room_stats.REPORT_WEEKDAY and now.hour >= room_stats.REPORT_HOUR
+                and self._once_a_day("weekly_report", day)):
+            await self._step("weekly_report", room_stats.post_weekly_reports(now))
         if self._due("patch", PATCH_EVERY):
             await self._step("patch", patch_notes.maybe_announce(now))
 

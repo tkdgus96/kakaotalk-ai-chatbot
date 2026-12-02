@@ -29,7 +29,7 @@ from app.services.summary_service import handle_summary_command
 from app.services.feedback_service import maybe_log_correction
 from app.services.ops_service import ToolUsageCallback, record_event
 from app.services.report_service import handle_report_command, is_admin
-from app.services import game_promo, patch_notes, plan_detect, room_access
+from app.services import game_promo, patch_notes, plan_detect, room_access, room_stats
 from app.services.dutch_pay import handle_dutch_command
 from app.services.maple_watch import handle_maple_command
 from app.services.site import handle_site_command
@@ -114,6 +114,7 @@ def _help_text() -> str:
         "• 답장: 봇 메시지에 답장하면 ! 없이도 이어서 질문 가능. 다른 사람 메시지에 답장하며 !질문하면 그 메시지 기준으로 답해\n"
         "• 기억: !기억 / !기억삭제 [키워드] / !기억끄기 / !기억켜기\n"
         "• 대화 요약: !요약 (내가 마지막으로 말한 뒤 놓친 대화) / !요약 [오늘|어제|N일]\n"
+        "• 대화 통계: !방통계 [기간] (시간대·요일·많이 나온 말) / !내통계 [기간] / !방리포트 켜기 (매주 월요일 지난주 리포트) / \"이번 주 대화 점유율\"처럼 물어봐도 돼\n"
         "• 게임 랭킹: !기록 / !단어기록 / !챌린지기록 / !내기록 (기간: 주/월/오늘)\n"
         "• 보스: !보스도움\n"
         "• 운영 리포트(관리자): !리포트 [오늘|주간|N일]\n"
@@ -204,7 +205,7 @@ async def handle_chat(data: KakaoMsg):
                 data.room_id, data.sender, parsed.name, parsed.args, data.user_id
             )
         if answer is None:
-            answer = handle_game_command(data.room_id, data.sender, parsed.name, parsed.args)
+            answer = handle_game_command(data.room_id, data.sender, parsed.name, parsed.args, data.user_id)
         if answer is None:
             answer = await handle_summary_command(
                 data.room_id, parsed.name, parsed.args, data.sender, data.user_id
@@ -224,6 +225,13 @@ async def handle_chat(data: KakaoMsg):
                 answer = patch_notes.handle_patch_command(data.room_id, parsed.name, parsed.args)
             if answer is None:
                 answer = game_promo.handle_game_command(data.room_id, parsed.name, parsed.args)
+            if answer is None and parsed.name in room_stats.STATS_COMMANDS:
+                from app.services.iris_service import get_bot_user_id
+
+                answer = await asyncio.to_thread(
+                    room_stats.handle_stats_command, data.room_id, data.sender, data.user_id,
+                    parsed.name, parsed.args, await get_bot_user_id(),
+                )
         if answer is None and parsed.name == "!도움말":
             answer = _help_text()
         if answer is not None:
