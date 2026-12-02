@@ -14,6 +14,7 @@ on OpenAI and a second provider is only used if `CHAT_MODEL` /
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -21,6 +22,9 @@ from langchain_core.language_models import BaseChatModel
 from app.config import settings
 
 _OPENAI_ALIASES = {"openai", "oai"}
+# OpenAI reasoning models. In /v1/chat/completions GPT-6 refuses function tools
+# together with reasoning, so these get settings.llm_reasoning_effort ("none").
+_REASONING_MODEL = re.compile(r"^(gpt-5|gpt-6|o\d)")
 
 
 def parse_model_spec(spec: str, default_provider: str | None = None) -> tuple[str, str]:
@@ -44,6 +48,10 @@ def make_chat_model(spec: str, **kwargs: Any) -> BaseChatModel:
     if provider in _OPENAI_ALIASES:
         from langchain_openai import ChatOpenAI
 
+        if _REASONING_MODEL.match(model) and settings.llm_reasoning_effort:
+            kwargs.setdefault("reasoning_effort", settings.llm_reasoning_effort)
+            if kwargs["reasoning_effort"] != "none":
+                kwargs.pop("temperature", None)  # only accepted with reasoning off
         return ChatOpenAI(model=model, api_key=settings.openai_api_key, **kwargs)
     try:
         from langchain.chat_models import init_chat_model
