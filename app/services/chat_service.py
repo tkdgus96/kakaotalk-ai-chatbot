@@ -125,6 +125,7 @@ def _help_text() -> str:
         "• 더치페이: 영수증 올리고 '!4명이서 나눠줘' / !더치목록 / !더치완료 [번호] [이름]\n"
         "• 심층 조사: '!~ 자세히 조사해서 정리해줘' (몇 분 뒤 결과를 올려줘)\n"
         "• 메이플: !메이플알림 켜기 (업데이트·썬데이·점검 같은 중요 공지, 전체는 !메이플알림 전체) / !메이플이벤트 / 스펙업 비교·환산표·성장·길드 순위는 그냥 물어봐\n"
+        "• 강화 계산: !스타포스 250제 17 22 / !큐브 장갑 200 크뎀2줄 / !큐브 에디 무기 200 공격력%21 / !큐브 소울 4단계 보공2줄 (끝에 '돌려'를 붙이면 한 판 시뮬레이션)\n"
         "• 내 보스 현황: !내보스 (처음엔 본인 넥슨 API 키 등록 링크를 보내줘) / !내보스 키삭제\n"
         "• 패치노트: !패치노트 켜기 (봇이 업데이트되면 바뀐 점을 이 방에 정리해줘)\n"
         "• 게임: !블록스택 (블록 퍼즐 대전 게임 소개) / !게임추천 끄기\n"
@@ -225,6 +226,10 @@ async def handle_chat(data: KakaoMsg):
                 answer = patch_notes.handle_patch_command(data.room_id, parsed.name, parsed.args)
             if answer is None:
                 answer = game_promo.handle_game_command(data.room_id, parsed.name, parsed.args)
+            if answer is None and parsed.name in ("!스타포스", "!큐브"):
+                from app.services.maple_sim import handle_sim_command
+
+                answer = await asyncio.to_thread(handle_sim_command, parsed.name, parsed.args)
             if answer is None and parsed.name in room_stats.STATS_COMMANDS:
                 from app.services.iris_service import get_bot_user_id
 

@@ -33,6 +33,7 @@ from app.tools.maplestory import (
 )
 from app.tools.memory import forget_user_memory, get_user_memory, remember_user_fact
 from app.tools.meso import get_maple_meso_price
+from app.tools.maple_sim_tools import cube_simulate, starforce_simulate
 from app.tools.reminder import cancel_reminder, create_reminder, list_reminders
 from app.tools.research import compare_sources, research_web
 from app.tools.search import naver_search, web_search
@@ -65,6 +66,8 @@ tools = [
     summarize_korean_stock_market,
     generate_image,
     show_bot_picture,
+    starforce_simulate,
+    cube_simulate,
     chat_stats,
     analyze_image,
     calculate,
@@ -116,6 +119,8 @@ __all__ = [
     "summarize_korean_stock_market",
     "generate_image",
     "show_bot_picture",
+    "starforce_simulate",
+    "cube_simulate",
     "chat_stats",
     "analyze_image",
     "calculate",
