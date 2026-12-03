@@ -21,8 +21,8 @@ def pick_one(options: list[str]) -> str:
 
 
 @tool
-async def recommend_menu(request: str = "", meal: str = "", city: str = "서울",
-                         config: RunnableConfig = None) -> str:
+async def recommend_menu(config: RunnableConfig, request: str = "", meal: str = "",
+                         city: str = "서울") -> str:
     """식사 메뉴 추천에 필요한 정보를 모아 준다: 끼니, 계절, 오늘 날씨, 이 사람에게 최근 7일 안에 추천한 메뉴,
     조건에 맞는 후보 메뉴. "저메추", "점메추", "뭐 먹지", "ㅁㅁㅈ", "매운 거 추천", "가벼운 저녁"처럼
     후보 없이 메뉴 추천을 원할 때 쓴다. (후보를 사용자가 직접 주면 pick_one)
