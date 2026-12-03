@@ -22,11 +22,13 @@ from app.services.image_service import (
     start_image_collection,
     take_generated_images,
 )
-from app.services.usage_service import allow_chat, allow_image_gen
+from app.services.usage_service import allow_chat, allow_image_gen, set_requester
 from app.services.memory_service import handle_memory_command
 from app.services.game_stats import handle_game_command
 from app.services.summary_service import handle_summary_command
-from app.services.feedback_service import maybe_log_correction
+from app.services.feedback_service import maybe_log_correction, note_bot_answer
+from app.services.lotto import LOTTO_COMMANDS, handle_lotto_command
+from app.services.menu_pick import PICK_COMMANDS, handle_pick_command
 from app.services.ops_service import ToolUsageCallback, record_event
 from app.services.report_service import handle_report_command, is_admin
 from app.services import game_promo, patch_notes, plan_detect, room_access, room_stats
@@ -125,6 +127,8 @@ def _help_text() -> str:
         "• 더치페이: 영수증 올리고 '!4명이서 나눠줘' / !더치목록 / !더치완료 [번호] [이름]\n"
         "• 심층 조사: '!~ 자세히 조사해서 정리해줘' (몇 분 뒤 결과를 올려줘)\n"
         "• 메이플: !메이플알림 켜기 (업데이트·썬데이·점검 같은 중요 공지, 전체는 !메이플알림 전체) / !메이플이벤트 / 스펙업 비교·환산표·성장·길드 순위는 그냥 물어봐\n"
+        "• 메뉴·선택: !저메추 / !점메추 / !뭐먹지 매운거 / !골라 짜장, 짬뽕, 볶음밥\n"
+        "• 로또: !로또 (번호 1게임) / !로또 5 / !로또 확률\n"
         "• 강화 계산: !스타포스 250제 17 22 / !큐브 장갑 200 크뎀2줄 / !큐브 에디 무기 200 공격력%21 / !큐브 소울 4단계 보공2줄 (끝에 '돌려'를 붙이면 한 판 시뮬레이션)\n"
         "• 내 보스 현황: !내보스 (처음엔 본인 넥슨 API 키 등록 링크를 보내줘) / !내보스 키삭제\n"
         "• 패치노트: !패치노트 켜기 (봇이 업데이트되면 바뀐 점을 이 방에 정리해줘)\n"
@@ -180,6 +184,7 @@ def kakao_plain_text(text: str) -> str:
 async def handle_chat(data: KakaoMsg):
     boss_service.touch_room(data.room_id, data.room)
     logger.info("chat_in room_id=%s is_command=%s msg=%r", data.room_id, data.is_command, data.msg)
+    set_requester(data.room_id, data.sender)
 
     # Record the nickname this stable user_id is currently wearing. Done before
     # the command/allowlist branches so `!기억…` (which short-circuits below)
@@ -226,6 +231,10 @@ async def handle_chat(data: KakaoMsg):
                 answer = patch_notes.handle_patch_command(data.room_id, parsed.name, parsed.args)
             if answer is None:
                 answer = game_promo.handle_game_command(data.room_id, parsed.name, parsed.args)
+            if answer is None and parsed.name in PICK_COMMANDS:
+                answer = handle_pick_command(parsed.args)
+            if answer is None and parsed.name in LOTTO_COMMANDS:
+                answer = handle_lotto_command(parsed.args)
             if answer is None and parsed.name in ("!스타포스", "!큐브"):
                 from app.services.maple_sim import handle_sim_command
 
@@ -267,7 +276,8 @@ async def handle_chat(data: KakaoMsg):
     )
 
     # Feedback loop: capture corrections that directly follow a bot answer.
-    await asyncio.to_thread(maybe_log_correction, data.room_id, data.sender, data.msg)
+    await asyncio.to_thread(maybe_log_correction, data.room_id, data.sender, data.msg,
+                            data.is_command, data.quoted_sender)
 
     quoted_context = _format_quote(data)
 
@@ -374,6 +384,8 @@ async def handle_chat(data: KakaoMsg):
         user_line += f"\n{quoted_context}"
     history.add_user_message(user_line)
     history.add_ai_message(answer)
+    if answer:
+        note_bot_answer(data.room_id, user_line, answer)
 
     images = take_generated_images(data.room_id)
     if images:

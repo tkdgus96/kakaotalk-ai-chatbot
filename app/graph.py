@@ -781,6 +781,21 @@ async def chat(state: ChatState) -> dict:
         record_message_usage_safe(forced, "chat", CHAT_MODEL_NAME, room_id, sender)
         return {"messages": [forced], "_forced_tool": True}
 
+    # Menu asks ("!저메추", "!ㅁㅁㅈ") answered without recommend_menu repeat the
+    # same "국물 요리 어때?" or echo an old conversation; force the tool once.
+    if (
+        not getattr(response, "tool_calls", None)
+        and not _already_forced(state)
+        and _is_menu_ask(query)
+    ):
+        nudge = SystemMessage(
+            content="메뉴 추천 요청이야. 기억이나 이전 대화로 답하지 말고 recommend_menu를 호출해서 "
+            "끼니·날씨·최근 추천을 확인한 뒤 하나를 골라. 사용자가 후보를 직접 줬으면 pick_one."
+        )
+        forced = await llm_with_tools_required.ainvoke(messages + [nudge])
+        record_message_usage_safe(forced, "chat", CHAT_MODEL_NAME, room_id, sender)
+        return {"messages": [forced], "_forced_tool": True}
+
     record_message_usage_safe(response, "chat", used_model, room_id, sender)
     if not getattr(response, "tool_calls", None) and isinstance(response.content, str):
         response.content = _normalize_chat_output(response.content)
@@ -829,6 +844,14 @@ def _asks_for_notification(query: str) -> bool:
     """A request to be notified later ("~면 알려줘", "내일 7시에 알려줘")."""
     text = re.sub(r"^\[[^\]]+\]:\s*", "", query.strip())
     return bool(_NOTIFY_RE.search(text)) and bool(_NOTIFY_WHEN_RE.search(text))
+
+
+_MENU_ASK_MARKERS = ("ㅁㅁㅈ", "뭐먹지", "뭐 먹지", "메추", "메뉴 추천", "메뉴추천", "뭐 먹을까", "뭐먹을까")
+
+
+def _is_menu_ask(query: str) -> bool:
+    text = re.sub(r"^\[[^\]]+\]:\s*", "", query.strip())
+    return any(m in text for m in _MENU_ASK_MARKERS)
 
 
 def _needs_fresh_tool(query: str) -> bool:
@@ -979,6 +1002,7 @@ _RECOMMENDATION_MARKERS = (
     "뭐먹을",
     "점메추",
     "저메추",
+    "메추",  # 아메추/야메추/자메추 typo
     "메뉴 추천",
     "야식",
     "점심",
@@ -1055,6 +1079,12 @@ async def _store_recommended_items(
         return
     reply_text = last.content if isinstance(last.content, str) else str(last.content)
     items = parse_recommended_items(reply_text)
+    if not items:
+        # Menu replies are usually prose ("오늘 저녁은 부대찌개 어때?"), not a
+        # numbered list; record only the first named menu, the actual pick.
+        from app.services.menu_pick import find_menus
+
+        items = find_menus(reply_text)[:1]
     if not items:
         return
     user_key = recommendation_user_key(sender, user_id)

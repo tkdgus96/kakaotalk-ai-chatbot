@@ -49,7 +49,7 @@ def _image_stats(days: int) -> tuple[int, list[tuple[str, int]]]:
         cutoff = (now_kst() - timedelta(days=days)).isoformat()
         with get_conn() as conn:
             rows = conn.execute(
-                "SELECT COALESCE(sender,'?') sender, COUNT(*) c FROM llm_usage "
+                "SELECT COALESCE(sender,'이름 없음') sender, COUNT(*) c FROM llm_usage "
                 "WHERE kind='image_gen' AND created_at >= ? GROUP BY sender ORDER BY c DESC",
                 (cutoff,),
             ).fetchall()
