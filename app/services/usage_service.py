@@ -49,6 +49,20 @@ IMAGE_PRICING = {
     "pollinations": 0.0,  # free provider
     "gemini-2.5-flash-image": 0.039,  # ~0.039/image; free tier available
 }
+# Cached-input rate per 1M tokens (OpenAI pricing page, checked 2026-12-03).
+# A model missing here bills cached tokens at its full input rate.
+CACHED_PRICING = {
+    "gpt-4o": 1.25,
+    "gpt-4o-mini": 0.075,
+    "gpt-5.4-mini": 0.075,
+    "gpt-6-luna": 0.01,
+    "gpt-6.1-terra": 0.05,
+    "gpt-6.1-sol": 0.10,
+    "gpt-6.2-sol": 0.10,
+}
+# Responses API web_search tool: $10 per 1k calls on top of the tokens (the
+# search results count as input tokens at the model's rate).
+WEB_SEARCH_CALL_COST = 0.01
 _DEFAULT_TOKEN_RATE = (2.50, 10.00)
 _DEFAULT_IMAGE_COST = 0.01
 
@@ -70,9 +84,14 @@ def _price_key(model: str) -> str:
     return name
 
 
-def _token_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    rate_in, rate_out = PRICING.get(_price_key(model), _DEFAULT_TOKEN_RATE)
-    return (prompt_tokens * rate_in + completion_tokens * rate_out) / 1_000_000
+def _token_cost(model: str, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> float:
+    """prompt_tokens includes cached_tokens, as OpenAI reports it."""
+    key = _price_key(model)
+    rate_in, rate_out = PRICING.get(key, _DEFAULT_TOKEN_RATE)
+    cached = min(max(cached_tokens, 0), prompt_tokens)
+    rate_cached = CACHED_PRICING.get(key, rate_in)
+    return ((prompt_tokens - cached) * rate_in + cached * rate_cached
+            + completion_tokens * rate_out) / 1_000_000
 
 
 def record_usage(
@@ -82,15 +101,19 @@ def record_usage(
     completion_tokens: int = 0,
     room_id: int | None = None,
     sender: str | None = None,
+    cached_tokens: int = 0,
+    extra_usd: float = 0.0,
 ) -> None:
+    """extra_usd: per-call fees outside the token price (web search calls)."""
     try:
-        cost = _token_cost(model, prompt_tokens, completion_tokens)
+        cost = _token_cost(model, prompt_tokens, completion_tokens, cached_tokens) + extra_usd
         with get_conn() as conn:
             conn.execute(
                 "INSERT INTO llm_usage (room_id, sender, kind, model, prompt_tokens, "
-                "completion_tokens, est_cost_usd, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                (room_id, sender, kind, model, prompt_tokens, completion_tokens, cost,
-                 now_kst().isoformat()),
+                "completion_tokens, cached_tokens, est_cost_usd, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (room_id, sender, kind, model, prompt_tokens, completion_tokens, cached_tokens,
+                 cost, now_kst().isoformat()),
             )
     except Exception as e:
         logger.warning("record_usage failed: %s", e)
@@ -123,11 +146,13 @@ def record_image_usage(
 def record_message_usage(response, kind: str, model: str, room_id=None, sender=None) -> None:
     """Extract token usage from a LangChain AIMessage and record it."""
     meta = getattr(response, "usage_metadata", None) or {}
+    details = meta.get("input_token_details") or {}
     record_usage(
         kind, model,
         int(meta.get("input_tokens", 0) or 0),
         int(meta.get("output_tokens", 0) or 0),
         room_id, sender,
+        cached_tokens=int(details.get("cache_read", 0) or 0),
     )
 
 

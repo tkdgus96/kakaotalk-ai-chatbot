@@ -102,6 +102,7 @@ class Settings:
     bot_shared_token: str | None
     enable_grounded_search: bool
     web_search_model: str
+    web_search_reasoning_effort: str
     max_crawl_urls: int
     crawl_timeout: float
     enable_js: bool
@@ -213,7 +214,9 @@ settings = Settings(
     report_weekly_weekday=int(os.getenv("REPORT_WEEKLY_WEEKDAY", "0")),
     bot_shared_token=os.getenv("BOT_SHARED_TOKEN") or None,
     enable_grounded_search=os.getenv("ENABLE_GROUNDED_SEARCH", "true").lower() in {"1", "true", "yes", "on"},
-    web_search_model=os.getenv("WEB_SEARCH_MODEL", "gpt-4o"),
+    web_search_model=os.getenv("WEB_SEARCH_MODEL") or "gpt-6-luna",
+    # Responses API allows reasoning with the web_search tool; "low" keeps it fast.
+    web_search_reasoning_effort=os.getenv("WEB_SEARCH_REASONING_EFFORT", "low").strip(),
     max_crawl_urls=int(os.getenv("MAX_CRAWL_URLS", "3")),
     crawl_timeout=float(os.getenv("CRAWL_TIMEOUT", "10")),
     enable_js=os.getenv("ENABLE_JS", "true").lower() in {"1", "true", "yes", "on"},

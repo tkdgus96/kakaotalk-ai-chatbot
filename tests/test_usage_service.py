@@ -27,6 +27,22 @@ class UsageServiceTests(unittest.TestCase):
         self.assertIn("chat", kinds)
         self.assertIn("image_gen", kinds)
 
+    def test_cached_tokens_and_call_fee(self):
+        # 1M prompt tokens of which 800k cached on gpt-6.1-terra: 0.2*$1 + 0.8*$0.05 = $0.24
+        self.assertAlmostEqual(us._token_cost("gpt-6.1-terra", 1_000_000, 0, 800_000), 0.24)
+        # unknown cached rate falls back to the full input rate
+        self.assertAlmostEqual(us._token_cost("gpt-4.1", 1_000_000, 0, 1_000_000), 2.00)
+        us.record_usage("web_search", "gpt-6-luna", 10_000, 500, cached_tokens=4_000, extra_usd=0.02)
+        # 6k*$0.10 + 4k*$0.01 + 500*$0.50 per 1M, plus 2 search calls
+        self.assertAlmostEqual(us.spend_since_usd(1), 0.0006 + 0.00004 + 0.00025 + 0.02, places=6)
+
+    def test_message_usage_reads_cache_hits(self):
+        class Msg:
+            usage_metadata = {"input_tokens": 2_000_000, "output_tokens": 0,
+                              "input_token_details": {"cache_read": 2_000_000}}
+        us.record_message_usage(Msg(), "chat", "gpt-4o")
+        self.assertAlmostEqual(us.spend_since_usd(1), 2.50, places=4)  # all at $1.25
+
     def test_rate_limit_blocks_after_limit(self):
         self.assertTrue(us.allow("image_gen:bob", "2026-08-29", 2))
         self.assertTrue(us.allow("image_gen:bob", "2026-08-29", 2))
