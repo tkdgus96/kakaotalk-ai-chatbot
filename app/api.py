@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from urllib.parse import parse_qs
 
 from app.boss.render import render_settlement_html
@@ -110,12 +110,27 @@ _NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-F
 _SITE_HEADERS = {"Cache-Control": "public, max-age=60", "X-Frame-Options": "DENY"}
 
 
-@router.get("/", response_class=HTMLResponse)
+@router.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def site_home():
     from app.services import site
 
     avatar = None if site.has_image("hero.png") else await site.character_avatar()
     return HTMLResponse(site.render_home(avatar), headers=_SITE_HEADERS)
+
+
+@router.get("/robots.txt")
+async def site_robots():
+    from app.services import site
+
+    return PlainTextResponse(site.robots_txt(), headers={"Cache-Control": "public, max-age=3600"})
+
+
+@router.get("/sitemap.xml")
+async def site_sitemap():
+    from app.services import site
+
+    return Response(site.sitemap_xml(), media_type="application/xml",
+                    headers={"Cache-Control": "public, max-age=3600"})
 
 
 @router.get("/site/{name}")
@@ -131,21 +146,21 @@ async def site_image(name: str):
     return FileResponse(path, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
 
 
-@router.get("/commands", response_class=HTMLResponse)
+@router.api_route("/commands", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def site_commands():
     from app.services import site
 
     return HTMLResponse(site.render_commands(), headers=_SITE_HEADERS)
 
 
-@router.get("/privacy", response_class=HTMLResponse)
+@router.api_route("/privacy", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def site_privacy():
     from app.services import site
 
     return HTMLResponse(site.render_privacy(), headers=_SITE_HEADERS)
 
 
-@router.get("/notices", response_class=HTMLResponse)
+@router.api_route("/notices", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def site_notices(category: str | None = None):
     from app.services import site
 
