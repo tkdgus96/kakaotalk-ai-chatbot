@@ -560,6 +560,8 @@ def parse_goal(token: str) -> Goal | None:
     if not stat:
         return None
     num = float(m.group(2)) if m.group(2) else 0
+    if m.group(3) == "%" and stat + "%" in _STAT_RULES:
+        stat += "%"    # '공격력36%' is the percent line, not flat attack
     if m.group(3) == "줄":
         return Goal(stat, lines=int(num) or 1)
     if num:
@@ -603,7 +605,13 @@ def _cube_command(args: list[str]) -> str:
              "등급업: !큐브 장갑 200 유니크→레전드리")
     q = CubeQuery()
     one_run = False
-    for a in args:
+    merged: list[str] = []
+    for a in args:    # '공격력 36%' typed with a space -> '공격력36%'
+        if merged and re.match(r"^\d+(?:\.\d+)?(줄|초|%)?$", a) and norm_stat(merged[-1]):
+            merged[-1] += a
+        else:
+            merged.append(a)
+    for a in merged:
         if a in KIND_ALIASES:
             q.kind = KIND_ALIASES[a]
         elif a in PART_ALIASES:
