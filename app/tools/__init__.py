@@ -34,6 +34,7 @@ from app.tools.maplestory import (
 from app.tools.memory import forget_user_memory, get_user_memory, remember_user_fact
 from app.tools.meso import get_maple_meso_price
 from app.tools.maple_sim_tools import cube_simulate, starforce_simulate
+from app.tools.pick_tools import lotto_numbers, lotto_odds, pick_one, recommend_menu
 from app.tools.reminder import cancel_reminder, create_reminder, list_reminders
 from app.tools.research import compare_sources, research_web
 from app.tools.search import naver_search, web_search
@@ -68,6 +69,10 @@ tools = [
     show_bot_picture,
     starforce_simulate,
     cube_simulate,
+    recommend_menu,
+    pick_one,
+    lotto_numbers,
+    lotto_odds,
     chat_stats,
     analyze_image,
     calculate,
@@ -121,6 +126,10 @@ __all__ = [
     "show_bot_picture",
     "starforce_simulate",
     "cube_simulate",
+    "recommend_menu",
+    "pick_one",
+    "lotto_numbers",
+    "lotto_odds",
     "chat_stats",
     "analyze_image",
     "calculate",

@@ -58,29 +58,46 @@ def recent_feedback(days: int = 1, limit: int = 10) -> list[dict]:
         return []
 
 
-def maybe_log_correction(room_id: int, sender: str, msg: str) -> bool:
-    """If msg is a correction that directly follows a bot answer, log it.
-    Returns True if logged. Uses SQLChatMessageHistory to fetch the prior
-    bot answer + question (only present for command turns, which is what we
-    care about — factual answers)."""
-    if not is_correction(msg):
-        return False
-    try:
-        from langchain_community.chat_message_histories import SQLChatMessageHistory
+# Last LLM answer per room: (monotonic time, question line, answer). In memory on
+# purpose: after a restart the next answer starts it again, and a missed
+# correction costs nothing.
+_LAST_ANSWER: dict[int, tuple[float, str, str]] = {}
+# How long after a bot answer a marker word still counts as a correction. Most
+# room chatter with "아니야/거짓말" is people talking to each other, so a plain
+# message only counts right after the answer; a !message (addressed to the bot)
+# or a KakaoTalk reply to the bot gets more room.
+PLAIN_WINDOW_S = 120
+COMMAND_WINDOW_S = 600
 
-        history = SQLChatMessageHistory(
-            session_id=str(room_id), connection_string=settings.db_connection_string
-        )
-        msgs = history.messages
-    except Exception:
-        msgs = []
-    if not msgs or getattr(msgs[-1], "type", None) != "ai":
-        return False  # correction not right after a bot answer -> likely unrelated
-    prev_answer = msgs[-1].content if isinstance(msgs[-1].content, str) else str(msgs[-1].content)
-    prev_question = None
-    for m in reversed(msgs[:-1]):
-        if getattr(m, "type", None) == "human":
-            prev_question = m.content if isinstance(m.content, str) else str(m.content)
-            break
-    record_correction(room_id, sender, msg, prev_question, prev_answer)
+
+def note_bot_answer(room_id: int, question: str, answer: str) -> None:
+    import time
+
+    _LAST_ANSWER[room_id] = (time.monotonic(), question, answer)
+
+
+def _bot_names() -> set[str]:
+    return set(settings.iris_self_names) | {"온반봇", "Iris"}
+
+
+def maybe_log_correction(room_id: int, sender: str, msg: str, is_command: bool = False,
+                         quoted_sender: str | None = None) -> bool:
+    """Log msg as a correction when it pushes back on the bot's last answer:
+    it has a correction marker, does not come from the bot, and either replies to
+    a bot message or follows the bot's answer closely (PLAIN_WINDOW_S, or
+    COMMAND_WINDOW_S for a !message). Returns True if logged."""
+    import time
+
+    bots = _bot_names()
+    if sender in bots or not is_correction(msg):
+        return False
+    last = _LAST_ANSWER.get(room_id)
+    if not last:
+        return False
+    age = time.monotonic() - last[0]
+    replied_to_bot = bool(quoted_sender) and quoted_sender in bots
+    window = COMMAND_WINDOW_S if (is_command or replied_to_bot) else PLAIN_WINDOW_S
+    if age > window:
+        return False
+    record_correction(room_id, sender, msg, last[1], last[2])
     return True

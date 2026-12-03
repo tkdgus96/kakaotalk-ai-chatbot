@@ -7,6 +7,8 @@ and enforces per-scope quotas via `usage_counter`. Pricing is approximate
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 from app.boss.db import get_conn
 from app.boss.utils.week import now_kst
 from app.dependencies import logger
@@ -124,10 +126,24 @@ REF_IMAGE_COST = 0.01
 PAID_IMAGE_MODELS_PREFIX = ("gpt-image", "gemini")
 
 
+# Who asked for the current turn. Image generators sit deep below the tools and
+# do not get the room or sender, so record_image_usage reads them from here
+# (set once per turn in chat_service.handle_chat; contextvars follow to_thread).
+_REQUESTER: ContextVar[tuple[int | None, str | None]] = ContextVar("usage_requester",
+                                                                  default=(None, None))
+
+
+def set_requester(room_id: int | None, sender: str | None) -> None:
+    _REQUESTER.set((room_id, sender))
+
+
 def record_image_usage(
     model: str, room_id: int | None = None, sender: str | None = None,
     quality: str | None = None, refs: int = 0,
 ) -> None:
+    req_room, req_sender = _REQUESTER.get()
+    room_id = room_id if room_id is not None else req_room
+    sender = sender or req_sender
     try:
         cost = IMAGE_PRICING.get(f"{model}:{quality}") if quality else None
         if cost is None:
