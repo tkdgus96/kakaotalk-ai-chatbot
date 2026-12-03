@@ -425,6 +425,25 @@ class PublicPathGuardTests(unittest.TestCase):
         # Local calls are untouched.
         self.assertEqual(client.get("/healthz").status_code, 200)
 
+    def test_search_engine_files(self):
+        from fastapi.testclient import TestClient
+
+        from app import create_app
+
+        client = TestClient(create_app())
+        cf = {"cf-ray": "abc", "cf-connecting-ip": "1.2.3.4"}
+        robots = client.get("/robots.txt", headers=cf)
+        self.assertEqual(robots.status_code, 200)
+        self.assertIn("Sitemap: https://onbanbot.com/sitemap.xml", robots.text)
+        self.assertIn("Disallow: /s/", robots.text)
+        sitemap = client.get("/sitemap.xml", headers=cf)
+        self.assertEqual(sitemap.status_code, 200)
+        self.assertIn("<loc>https://onbanbot.com/commands</loc>", sitemap.text)
+        self.assertNotIn("/maple/key", sitemap.text)
+        self.assertEqual(client.head("/commands", headers=cf).status_code, 200)
+        self.assertIn('rel="canonical" href="https://onbanbot.com/commands"',
+                      client.get("/commands", headers=cf).text)
+
 
 class SiteTests(TempDbCase):
     def test_notice_command_and_pages(self):

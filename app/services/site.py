@@ -296,6 +296,31 @@ _FAVICON_SVG = ("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' vi
                 "%3Crect width='32' height='32' rx='8' fill='%23ec4f93'/%3E%3C/svg%3E")
 
 
+# Pages search engines should index (the others are private links or forms).
+SITEMAP_PATHS = ("/", "/commands", "/notices", "/privacy")
+
+
+def _verification_tag() -> str:
+    from app.config import settings
+
+    code = settings.google_site_verification
+    return f'<meta name="google-site-verification" content="{html.escape(code)}">' if code else ""
+
+
+def robots_txt() -> str:
+    return ("User-agent: *\n"
+            "Allow: /\n"
+            "Disallow: /s/\n"
+            "Disallow: /maple/key/\n"
+            f"\nSitemap: {SITE_URL}/sitemap.xml\n")
+
+
+def sitemap_xml() -> str:
+    urls = "".join(f"<url><loc>{SITE_URL}{p}</loc></url>" for p in SITEMAP_PATHS)
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>')
+
+
 def _layout(title: str, active: str, body: str, path: str = "/", og_image: str | None = None) -> str:
     def link(href, label, key):
         return f'<a href="{href}" class="{"on" if active == key else ""}">{label}</a>'
@@ -311,7 +336,8 @@ def _layout(title: str, active: str, body: str, path: str = "/", og_image: str |
 
     return f"""<!doctype html><html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)}</title>
-<meta name="description" content="{desc}"><link rel="icon" href="{icon}">{og_tags}
+<meta name="description" content="{desc}"><link rel="canonical" href="{SITE_URL}{path}">
+<link rel="icon" href="{icon}">{og_tags}{_verification_tag()}
 <style>{_CSS}</style></head><body>
 <header><div class="wrap"><a class="logo" href="/">{logo}{BOT_NAME}</a>
 <nav>{link("/commands", "명령어", "commands")}{link("/notices", "공지 및 상태", "notices")}{link("/#invite", "초대하기", "invite")}</nav></div></header>

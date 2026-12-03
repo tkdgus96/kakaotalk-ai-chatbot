@@ -41,6 +41,7 @@ class Settings:
     public_base_url: str
     bot_kakao_id: str
     bot_open_chat_url: str
+    google_site_verification: str
     weekly_reset_reminder_hour: int
     weekly_reset_reminder_minute: int
     reminder_offset_minutes: int
@@ -130,6 +131,7 @@ settings = Settings(
     public_base_url=os.getenv("PUBLIC_BASE_URL", "http://localhost:8000"),
     bot_kakao_id=os.getenv("BOT_KAKAO_ID", "").strip(),
     bot_open_chat_url=os.getenv("BOT_OPEN_CHAT_URL", "").strip(),
+    google_site_verification=os.getenv("GOOGLE_SITE_VERIFICATION", "").strip(),
     weekly_reset_reminder_hour=int(os.getenv("WEEKLY_RESET_REMINDER_HOUR", "12")),
     weekly_reset_reminder_minute=int(os.getenv("WEEKLY_RESET_REMINDER_MINUTE", "0")),
     reminder_offset_minutes=int(os.getenv("BOSS_REMINDER_OFFSET_MINUTES", "30")),
