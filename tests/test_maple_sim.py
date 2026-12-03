@@ -30,15 +30,34 @@ class StarforceTests(unittest.TestCase):
 
     def test_expected_matches_simulation(self):
         o = ms.SFOptions()
-        mean, tries, _ = ms.sf_expected(200, 15, 20, o)
+        mean, tries, *_ = ms.sf_expected(200, 15, 20, o)
         samples = ms.sf_samples(200, 15, 20, o, n=20000, seed=1)
         self.assertAlmostEqual(samples.mean() / mean, 1, delta=0.03)
         self.assertGreater(tries, 5)
 
     def test_destroy_at_23_goes_back_to_22(self):
-        self.assertEqual(ms._after_destroy(23, ms.SFOptions()), (22, 4))
-        self.assertEqual(ms._after_destroy(18, ms.SFOptions()), (18, 1))
-        self.assertEqual(ms._after_destroy(20, ms.SFOptions(basic_recovery=True)), (12, 1))
+        full = ms.SFOptions(recovery="흔적")
+        self.assertEqual(ms._recovery_options(200, 23, full)["흔적"][:2], (22, 4))
+        self.assertEqual(ms._recovery_options(200, 18, full)["흔적"][:2], (18, 1))
+        self.assertEqual(ms._recovery_options(200, 20, full)["12성"], (12, 1, 0.0))
+
+    def test_recovery_meso_table(self):
+        o = ms.SFOptions()
+        # starforce.site lists 250제 18성 78.21억, 160제 22성 123.74억, 130제 15성 1.19억
+        self.assertAlmostEqual(ms.recovery_meso(250, 18, o) / 1e8, 78.21, delta=0.05)
+        self.assertAlmostEqual(ms.recovery_meso(160, 22, o) / 1e8, 123.74, delta=0.05)
+        self.assertAlmostEqual(ms.recovery_meso(130, 15, o) / 1e8, 1.19, delta=0.01)
+        self.assertAlmostEqual(ms.recovery_meso(250, 18, ms.SFOptions(shining=True)) / 1e8,
+                               62.57, delta=0.05)
+
+    def test_auto_recovery_is_never_worse(self):
+        for price in (0, 5e9, 5e10):
+            auto = ms.sf_expected(250, 15, 22, ms.SFOptions(spare_price=price))[0]
+            for pv in (True, False):
+                for r in ("흔적", "12성"):
+                    forced = ms.sf_expected(250, 15, 22,
+                                            ms.SFOptions(prevent=pv, recovery=r, spare_price=price))[0]
+                    self.assertLessEqual(auto, forced + 1)
 
     def test_command(self):
         self.assertIn("평균", ms.handle_sim_command("!스타포스", ["250제", "17", "22"]))
@@ -69,6 +88,26 @@ class CubeTests(unittest.TestCase):
     def test_useful_skill_capped_at_one_line(self):
         for _, lines in ms.combos(self.table()):
             self.assertLessEqual(sum(o.startswith("<쓸만한") for o in lines), 1)
+
+    def test_spare_price_adds_expected_spares(self):
+        base_mean, _, _, spares = ms.sf_expected(200, 17, 22, ms.SFOptions(recovery="흔적"))
+        priced, *_ = ms.sf_expected(200, 17, 22, ms.SFOptions(recovery="흔적", spare_price=3e8))
+        self.assertGreater(spares, 0)
+        self.assertAlmostEqual(priced, base_mean + spares * 3e8, delta=1)
+        out = ms.handle_sim_command("!스타포스", "200 17 22 노작 3억".split())
+        self.assertIn("노작 3억", out)
+        self.assertIn("노작값 포함", out)
+
+    def test_sf_option_words(self):
+        out = ms.handle_sim_command("!스타포스", "250제 17 22 샤타 MVP 골드".split())
+        self.assertIn("샤이닝", out)
+        self.assertIn("MVP 골드", out)
+
+    def test_parse_meso(self):
+        self.assertEqual(ms.parse_meso("3억"), 3e8)
+        self.assertEqual(ms.parse_meso("1억5000만"), 1.5e8)
+        self.assertEqual(ms.parse_meso("5000만"), 5e7)
+        self.assertIsNone(ms.parse_meso("abc"))
 
     def test_parse_goal(self):
         self.assertEqual(ms.parse_goal("크뎀2줄"), ms.Goal("크뎀", lines=2))

@@ -11,8 +11,9 @@ Sources (checked 2026-12-03):
   Star force cost: community formula (jini520/maple-routine, itemrice) that
     reproduces every published cost; Nexon does not publish it.
   Destroy (Update/799): the item becomes a trace with the star it had before the
-    attempt (22 if it broke at 23★+); full recovery needs spare copies of the item.
-    Recovery mesos are not published, so they are not counted.
+    attempt (22 if it broke at 23★+); full recovery needs spare copies of the item
+    and mesos, 12★ recovery one spare. Recovery mesos are not published; the table
+    comes from starforce.site (see _RECOVERY_200).
   Potential: tier-up rates, pity and line-2/3 prime chances from
     maplestory.nexon.com/Guide/OtherProbability/cube/black and /addi; option tables
     in app/assets/maple_cube_rates.json (scripts/fetch_cube_rates.py); meso reset
@@ -83,15 +84,18 @@ def sf_base_cost(level: int, star: int) -> int:
 
 @dataclass
 class SFOptions:
-    prevent: bool = False        # 파괴 방지 at 15~17★ (+200% of the base cost)
+    prevent: bool | None = None  # 파괴 방지 at 15~17★ (+200% of base); None = when cheaper
     shining: bool = False        # 샤이닝 스타포스: cost -30%, destroy x0.7 at 21★ or below
     destroy_down: bool = False   # 썬데이 "21성 이하 파괴 확률 30% 감소" without the discount
     mvp: str = ""                # 실버/골드/다이아...: discount at 16★ or below
-    basic_recovery: bool = False  # recover to 12★ with one spare instead of a full recovery
+    recovery: str = "자동"         # after a destroy: 흔적 (full), 12성 (one spare), 자동 (cheaper)
+    spare_price: float = 0.0     # mesos per spare copy (노작) used to recover a destroyed item
 
 
-def sf_step(level: int, star: int, o: SFOptions) -> tuple[float, float, float]:
-    """(success, destroy, meso) of one attempt at `star`."""
+def sf_step(level: int, star: int, o: SFOptions,
+            prevent: bool | None = None) -> tuple[float, float, float]:
+    """(success, destroy, meso) of one attempt at `star`; prevent defaults to o.prevent."""
+    prevent = bool(o.prevent) if prevent is None else prevent
     bs, bd = _SF_BASE[star]
     p = bs * 1.05 / 100
     d = bd / 100 * (1 - p) / (1 - bs / 100) if bd else 0.0
@@ -102,50 +106,120 @@ def sf_step(level: int, star: int, o: SFOptions) -> tuple[float, float, float]:
     if star <= 16 and o.mvp:
         # How MVP stacks with the event discount is not published; applied on top.
         cost *= 1 - MVP_DISCOUNT.get(o.mvp, 0)
-    if o.prevent and star in PREVENT_STARS:
+    if prevent and star in PREVENT_STARS:
         d = 0.0
         cost += 2 * base  # the surcharge gets no event discount
     return p, d, math.floor(cost)
 
 
-def _after_destroy(star: int, o: SFOptions) -> tuple[int, int]:
-    """(star after recovery, spare copies used)."""
-    if o.basic_recovery:
-        return 12, 1
+# Mesos to recover a trace to its own star, for a 200-level item, by trace star.
+# Nexon does not publish these; the values are starforce.site's table (2026-12-03),
+# which matches every level it lists as level^3 scaling (130~250) and is 20% lower
+# during the shining event.
+_RECOVERY_200 = {15: 4.33e8, 16: 10.44e8, 17: 17.64e8, 18: 40.05e8, 19: 66.44e8,
+                 20: 117.06e8, 21: 147.09e8, 22: 241.68e8}
+RECOVERY_MODES = ("자동", "흔적", "12성")
+
+
+def recovery_meso(level: int, trace: int, o: SFOptions) -> float:
+    base = _RECOVERY_200.get(trace, 0.0) * (level / 200) ** 3
+    return base * (0.8 if o.shining else 1.0)
+
+
+def _recovery_options(level: int, star: int, o: SFOptions) -> dict[str, tuple[int, int, float]]:
+    """Choices after a destroy at `star`: (star after recovery, spare copies, mesos)."""
     trace = min(star, 22)
-    return trace, _SPARES.get(trace, 1)
+    return {"흔적": (trace, _SPARES.get(trace, 1), recovery_meso(level, trace, o)),
+            "12성": (12, 1, 0.0)}
 
 
-def sf_expected(level: int, start: int, target: int, o: SFOptions) -> tuple[float, float, float]:
-    """Exact (mesos, attempts, destroys) means via the absorbing Markov chain."""
-    states = list(range(start if not o.basic_recovery else min(start, 12), target))
-    if o.basic_recovery:
-        states = list(range(min(start, 12), target))
+# A plan maps each star to (step, recovery): step = (success, destroy, mesos) of one
+# attempt with or without destroy prevention, recovery = (star after, spares, mesos)
+# after a destroy there (None when it cannot break).
+Plan = dict[int, tuple[tuple[float, float, float], tuple[int, int, float] | None, bool]]
+
+
+def _actions(level: int, s: int, o: SFOptions):
+    """Every (step, recovery, prevented) the player may pick at star s."""
+    prevents = [o.prevent] if o.prevent is not None or s not in PREVENT_STARS else [False, True]
+    out = []
+    for pv in prevents:
+        step = sf_step(level, s, o, prevent=pv)
+        if step[1] <= 0:
+            out.append((step, None, bool(pv)))
+            continue
+        opts = _recovery_options(level, s, o)
+        kinds = [o.recovery] if o.recovery in ("흔적", "12성") else ["흔적", "12성"]
+        out.extend((step, opts[k], bool(pv)) for k in kinds)
+    return out
+
+
+def _solve(lo: int, target: int, o: SFOptions, plan: Plan) -> tuple[np.ndarray, dict[int, int]]:
+    """Expected (mesos incl. spares and recovery, attempts, destroys, spares) from each
+    state in lo..target-1 when following `plan`."""
+    states = list(range(lo, target))
     idx = {s: i for i, s in enumerate(states)}
     n = len(states)
     a = np.eye(n)
-    rhs = np.zeros((n, 3))
+    rhs = np.zeros((n, 4))
     for s in states:
-        p, d, c = sf_step(level, s, o)
+        (p, d, c), rec, _ = plan[s]
         i = idx[s]
         if s + 1 < target:
             a[i, idx[s + 1]] -= p
+        used, meso = 0, 0.0
         if d:
-            back, _ = _after_destroy(s, o)
+            back, used, meso = rec
             a[i, idx[back]] -= d
         a[i, i] -= 1 - p - d  # keep
-        rhs[i] = (c, 1.0, d)
-    sol = np.linalg.solve(a, rhs)
-    m, t, k = sol[idx[start]]
-    return float(m), float(t), float(k)
+        rhs[i] = (c + d * (used * o.spare_price + meso), 1.0, d, d * used)
+    return np.linalg.solve(a, rhs), idx
+
+
+def sf_plan(level: int, lo: int, target: int, o: SFOptions) -> Plan:
+    """The cheapest plan by expected mesos (policy iteration): destroy prevention at
+    15~17★ and the recovery after each destroy are chosen per star unless forced."""
+    acts = {s: _actions(level, s, o) for s in range(lo, target)}
+    plan = {s: a[0] for s, a in acts.items()}
+    for _ in range(30):
+        sol, idx = _solve(lo, target, o, plan)
+        v = sol[:, 0]
+        nxt = lambda s: v[idx[s]] if s < target else 0.0  # noqa: E731
+        changed = False
+        for s, options in acts.items():
+            def q(act):
+                (p, d, c), rec, _ = act
+                cost = c + p * nxt(s + 1) + (1 - p - d) * v[idx[s]]
+                if d:
+                    back, used, meso = rec
+                    cost += d * (used * o.spare_price + meso + v[idx[back]])
+                return cost
+            best = min(options, key=q)
+            if q(best) < q(plan[s]) - 1:
+                plan[s] = best
+                changed = True
+        if not changed:
+            break
+    return plan
+
+
+def sf_expected(level: int, start: int, target: int, o: SFOptions,
+                plan: Plan | None = None) -> tuple[float, float, float, float]:
+    """Exact (mesos, attempts, destroys, spares) means via the absorbing Markov chain.
+    Mesos include spares at o.spare_price and the recovery mesos."""
+    lo = min(start, 12)
+    plan = plan if plan is not None else sf_plan(level, lo, target, o)
+    sol, idx = _solve(lo, target, o, plan)
+    m, t, k, sp = sol[idx[start]]
+    return float(m), float(t), float(k), float(sp)
 
 
 def sf_run(level: int, start: int, target: int, o: SFOptions, rng: random.Random,
-           limit: int = 2_000_000) -> dict:
+           limit: int = 2_000_000, plan: Plan | None = None) -> dict:
+    plan = plan if plan is not None else sf_plan(level, min(start, 12), target, o)
     star, meso, tries, destroys, spares = start, 0.0, 0, 0, 0
-    steps = {s: sf_step(level, s, o) for s in range(min(start, 12), target)}
     while star < target and tries < limit:
-        p, d, c = steps[star]
+        (p, d, c), rec, _ = plan[star]
         meso += c
         tries += 1
         r = rng.random()
@@ -153,22 +227,28 @@ def sf_run(level: int, start: int, target: int, o: SFOptions, rng: random.Random
             star += 1
         elif r < p + d:
             destroys += 1
-            star, used = _after_destroy(star, o)
+            star, used, rmeso = rec
             spares += used
+            meso += used * o.spare_price + rmeso
     return {"meso": meso, "tries": tries, "destroys": destroys, "spares": spares,
             "done": star >= target}
 
 
 def sf_samples(level: int, start: int, target: int, o: SFOptions, n: int = 4000,
-               max_steps: int = 300_000, seed: int | None = None) -> np.ndarray | None:
+               max_steps: int = 300_000, seed: int | None = None,
+               plan: Plan | None = None) -> np.ndarray | None:
     """Mesos of n runs, vectorised. None if some runs would not finish in max_steps."""
+    plan = plan if plan is not None else sf_plan(level, min(start, 12), target, o)
     rng = np.random.default_rng(seed)
     lo = min(start, 12)
     span = target - lo
     p = np.zeros(span); d = np.zeros(span); c = np.zeros(span); back = np.zeros(span, dtype=int)
+    boom_cost = np.zeros(span)
     for s in range(lo, target):
-        p[s - lo], d[s - lo], c[s - lo] = sf_step(level, s, o)
-        back[s - lo] = _after_destroy(s, o)[0] - lo
+        (p[s - lo], d[s - lo], c[s - lo]), rec, _ = plan[s]
+        b, used, rmeso = rec or (s, 0, 0.0)
+        back[s - lo] = b - lo
+        boom_cost[s - lo] = used * o.spare_price + rmeso
     star = np.full(n, start - lo)
     meso = np.zeros(n)
     active = np.arange(n)
@@ -180,6 +260,7 @@ def sf_samples(level: int, start: int, target: int, o: SFOptions, n: int = 4000,
         r = rng.random(active.size)
         up = r < p[st]
         boom = (~up) & (r < p[st] + d[st])
+        meso[active] += np.where(boom, boom_cost[st], 0.0)
         st = np.where(up, st + 1, np.where(boom, back[st], st))
         star[active] = st
         active = active[st < span]
@@ -195,9 +276,12 @@ def _luck_line(samples: np.ndarray | None) -> str:
 
 
 def _sf_label(level: int, start: int, target: int, o: SFOptions) -> str:
-    opts = [x for x, on in (("파괴방지", o.prevent), ("샤이닝", o.shining),
+    opts = [x for x, on in (("파괴방지 항상", o.prevent is True), ("파괴방지 안 함", o.prevent is False),
+                            ("샤이닝", o.shining),
                             ("파괴30%감소", o.destroy_down and not o.shining),
-                            (f"MVP {o.mvp}", bool(o.mvp)), ("12성 복구", o.basic_recovery)) if on]
+                            (f"MVP {o.mvp}", bool(o.mvp)), ("12성 복구", o.recovery == "12성"),
+                            ("흔적 복구", o.recovery == "흔적"),
+                            (f"노작 {fmt_meso(o.spare_price)}", o.spare_price > 0)) if on]
     return f"{level}제 {start}→{target}성" + (f" ({', '.join(opts)})" if opts else "")
 
 
@@ -209,14 +293,20 @@ def starforce_report(level: int, start: int, target: int, o: SFOptions | None = 
         return "목표 성이 현재 성보다 커야 해요. 예: !스타포스 250제 17 22"
     if target > top:
         return f"{level}제 장비는 최대 {top}성까지예요."
-    mean, tries, booms = sf_expected(level, start, target, o)
+    plan = sf_plan(level, min(start, 12), target, o)
+    mean, tries, booms, spares = sf_expected(level, start, target, o, plan)
     # Percentiles need every sampled run to finish; skip them for huge goals (22→30).
-    samples = sf_samples(level, start, target, o, seed=seed) if tries <= 20_000 else None
+    samples = (sf_samples(level, start, target, o, seed=seed, plan=plan)
+               if tries <= 20_000 else None)
     head = f"[스타포스] {_sf_label(level, start, target, o)}"
-    spare_note = "복구 메소 제외, 파괴 시 같은 장비 필요" if booms > 0.001 else ""
+    if booms <= 0.001:
+        spare_note = ""
+    else:
+        spare_note = ("노작값 포함" if o.spare_price > 0 else "노작값 0으로 계산(노작3억처럼 추가)")
+        spare_note += ", 복구 메소는 starforce.site 표 기준"
     lines = [head]
     if one_run:
-        run = sf_run(level, start, target, o, random.Random(seed))
+        run = sf_run(level, start, target, o, random.Random(seed), plan=plan)
         if not run["done"]:
             return head + "\n너무 오래 걸려서 중간에 멈췄어요. 목표를 낮춰 보세요."
         lines.append(f"이번 한 판: {run['tries']:,}번 눌러서 {fmt_meso(run['meso'])}")
@@ -231,12 +321,60 @@ def starforce_report(level: int, start: int, target: int, o: SFOptions | None = 
             lines.append(f"평균은 {fmt_meso(mean)}")
     else:
         lines.append(f"평균 {fmt_meso(mean)} · {tries:,.0f}번 · 파괴 {booms:,.2f}번")
+        if booms > 0.001:
+            spare_line = f"노작 평균 {spares:,.2f}개" if spares < 100 else f"노작 평균 {spares:,.0f}개"
+            if o.spare_price > 0:
+                spare_line += f" ({fmt_meso(spares * o.spare_price)} 포함)"
+            lines.append(spare_line)
         luck = _luck_line(samples)
         if luck:
             lines.append(luck)
+    lines.extend(_plan_lines(plan, start))
     if spare_note:
         lines.append(f"※ {spare_note}")
     return "\n".join(lines)
+
+
+def _star_ranges(stars: list[int]) -> str:
+    """[15, 16, 17, 19] -> '15~17, 19성'"""
+    parts, run = [], []
+    for x in sorted(stars):
+        if run and x == run[-1] + 1:
+            run.append(x)
+        else:
+            if run:
+                parts.append(run)
+            run = [x]
+    if run:
+        parts.append(run)
+    return ", ".join(f"{r[0]}" if len(r) == 1 else f"{r[0]}~{r[-1]}" for r in parts) + "성"
+
+
+def _plan_lines(plan: Plan, start: int) -> list[str]:
+    """How the cheapest plan plays: where to use prevention and how to recover."""
+    reach, todo = set(), [start]
+    while todo:    # stars this plan can actually visit from `start`
+        s = todo.pop()
+        if s in reach or s not in plan:
+            continue
+        reach.add(s)
+        todo.append(s + 1)
+        if plan[s][1]:
+            todo.append(plan[s][1][0])
+    lines = []
+    prevented = [s for s in reach if plan[s][2] and s in PREVENT_STARS and s >= start]
+    if prevented:
+        lines.append(f"파괴방지: {_star_ranges(prevented)}에서 사용")
+    full = [s for s in reach if plan[s][1] and plan[s][1][0] != 12]
+    basic = [s for s in reach if plan[s][1] and plan[s][1][0] == 12]
+    parts = []
+    if full:
+        parts.append(f"{_star_ranges(full)} 흔적 복구")
+    if basic:
+        parts.append(f"{_star_ranges(basic)} 12성 복구")
+    if parts:
+        lines.append("파괴 시: " + ", ".join(parts))
+    return lines
 
 
 # ---------------------------------------------------------------- potential
@@ -569,14 +707,33 @@ def parse_goal(token: str) -> Goal | None:
     return Goal(stat, lines=1)
 
 
+def parse_meso(text: str) -> float | None:
+    """'3억', '5000만', '1억5000만', '2.5억', '300000000' -> mesos."""
+    t = text.replace(",", "").replace(" ", "")
+    if t.isdigit():
+        return float(t)
+    m = re.match(r"^(?:(\d+(?:\.\d+)?)조)?(?:(\d+(?:\.\d+)?)억)?(?:(\d+(?:\.\d+)?)만)?$", t)
+    if not m or not any(m.groups()):
+        return None
+    jo, eok, man = (float(x) if x else 0.0 for x in m.groups())
+    return jo * 1e12 + eok * 1e8 + man * 1e4
+
+
 def _sf_command(args: list[str]) -> str:
     usage = ("사용법: !스타포스 [장비레벨] [현재성] [목표성] (돌려)\n"
              "예: !스타포스 250제 17 22 / !스타포스 200 0 22 파방 샤이닝 돌려\n"
-             "옵션: 파방(15~17성 파괴방지), 샤이닝, 파괴감소, MVP골드, 12성복구")
+             "기본은 가장 싼 방법(파괴방지, 복구 방식 자동 선택)으로 계산해요.\n"
+             "옵션: 샤이닝, 파괴감소, MVP골드, 노작3억(복구용 장비값), 파방/파방안함, 12성복구/흔적복구")
     nums = []
     o = SFOptions()
     one_run = False
-    for a in args:
+    merged: list[str] = []
+    for a in args:    # '노작 3억' typed with a space -> '노작3억'
+        if merged and merged[-1] in ("노작", "MVP", "mvp"):
+            merged[-1] += a
+        else:
+            merged.append(a)
+    for a in merged:
         m = re.match(r"^(\d+)(제|성|레벨)?$", a)
         if m:
             nums.append(int(m.group(1)))
@@ -584,14 +741,23 @@ def _sf_command(args: list[str]) -> str:
             one_run = True
         elif a in ("파방", "파괴방지"):
             o.prevent = True
-        elif a in ("샤이닝", "샤타포스", "이벤트"):
+        elif a in ("파방안함", "노파방"):
+            o.prevent = False
+        elif a in ("샤이닝", "샤타포스", "샤타", "샤이닝스타포스", "이벤트"):
             o.shining = True
-        elif a in ("파괴감소", "썬데이"):
+        elif a in ("파괴감소", "파감", "썬데이"):
             o.destroy_down = True
         elif a in ("12성복구", "기본복구"):
-            o.basic_recovery = True
+            o.recovery = "12성"
+        elif a in ("흔적복구", "완전복구", "확정복구"):
+            o.recovery = "흔적"
         elif a.upper().startswith("MVP"):
             o.mvp = a[3:]
+        elif a.startswith("노작"):
+            price = parse_meso(a[2:])
+            if price is None:
+                return "노작값은 '노작3억', '노작 5000만'처럼 적어 주세요.\n" + usage
+            o.spare_price = price
     if len(nums) != 3:
         return usage
     level, start, target = nums
