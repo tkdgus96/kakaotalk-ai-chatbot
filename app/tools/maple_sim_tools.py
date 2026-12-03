@@ -17,11 +17,12 @@ async def starforce_simulate(
     start_star: int,
     target_star: int,
     one_run: bool = False,
-    destroy_prevention: bool = False,
+    destroy_prevention: str = "자동",
     shining_event: bool = False,
     destroy_reduction_event: bool = False,
     mvp: str = "",
-    basic_recovery: bool = False,
+    recovery: str = "자동",
+    spare_price_meso: int = 0,
 ) -> str:
     """메이플스토리(KMS) 스타포스 강화 비용·파괴 횟수를 넥슨 확률로 계산한다.
     "250제 22성까지 얼마 들어?", "17성에서 22성 한 번 돌려봐" 같은 질문에 쓴다.
@@ -31,16 +32,24 @@ async def starforce_simulate(
     start_star / target_star: 현재 성, 목표 성 (0~30)
     one_run: "돌려봐", "시뮬 해봐"처럼 한 판을 실제로 돌려 보길 원하면 true.
              기본(false)은 평균 비용과 운 구간(상위 10%/중간/하위 10%).
-    destroy_prevention: 15~17성 파괴 방지 사용
-    shining_event: 샤이닝 스타포스 이벤트(비용 30% 할인, 21성 이하 파괴 30% 감소)
+    기본은 기대 비용이 가장 싼 방법으로 계산한다(15~17성 파괴방지 사용 여부, 파괴 후 복구 방식을
+    성마다 자동으로 고름). 사용자가 직접 정한 경우에만 아래 값을 바꾼다.
+    destroy_prevention: "자동"(기본), 사용자가 꼭 쓴다면 "항상", 안 쓴다면 "안함"
+    shining_event: 샤이닝 스타포스(샤타포스) 이벤트(비용 30% 할인, 21성 이하 파괴 30% 감소).
+                   사용자가 이벤트를 말했을 때만 true.
     destroy_reduction_event: 할인 없이 21성 이하 파괴 30% 감소만 있는 썬데이
     mvp: MVP 등급 (실버/골드/다이아/레드/블랙), 16성 이하 비용 할인
-    basic_recovery: 파괴 시 12성으로 복구(기본 복구). 기본은 흔적의 성까지 완전 복구.
+    recovery: 파괴 후 복구 방식. "흔적"(파괴 직전 성까지 메소+노작으로 복구),
+              "12성"(노작 1개로 12성 복구), "자동"(기본).
+    spare_price_meso: 복구에 쓰는 같은 장비(노작) 1개 가격, 메소 단위 (예: "노작 3억"이면 300000000).
+                      말하지 않았으면 0.
 
     결과를 그대로 전하되, 숫자를 바꾸거나 새로 계산하지 않는다."""
-    opts = ms.SFOptions(prevent=destroy_prevention, shining=shining_event,
+    prevent = {"항상": True, "안함": False}.get(destroy_prevention.replace(" ", ""))
+    opts = ms.SFOptions(prevent=prevent, shining=shining_event,
                         destroy_down=destroy_reduction_event, mvp=mvp.strip(),
-                        basic_recovery=basic_recovery)
+                        recovery=recovery if recovery in ms.RECOVERY_MODES else "자동",
+                        spare_price=max(0, spare_price_meso))
     return await asyncio.to_thread(ms.starforce_report, item_level, start_star, target_star,
                                    opts, one_run)
 
