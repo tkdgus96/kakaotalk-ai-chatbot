@@ -76,6 +76,14 @@ class CubeTests(unittest.TestCase):
         self.assertEqual(ms.parse_goal("공격력%21"), ms.Goal("공격력%", total=21))
         self.assertEqual(ms.parse_goal("보공"), ms.Goal("보공", lines=1))
         self.assertIsNone(ms.parse_goal("아무거나"))
+        # a trailing % means the percent line, not flat attack
+        self.assertEqual(ms.parse_goal("공격력36%"), ms.Goal("공격력%", total=36))
+        self.assertEqual(ms.parse_goal("마력21%"), ms.Goal("마력%", total=21))
+        self.assertEqual(ms.parse_goal("공격력36"), ms.Goal("공격력", total=36))
+
+    def test_command_joins_spaced_goal(self):
+        out = ms.handle_sim_command("!큐브", "윗잠 무기 250 공격력 36%".split())
+        self.assertIn("공격력 36% 이상", out)
 
     def test_main_stat_counts_all_stat(self):
         self.assertTrue(ms.meets(("STR +12%", "올스탯 +9%", "STR +9%"), [ms.Goal("STR%", total=30)]))
