@@ -26,9 +26,14 @@ class FakeIrisClient:
     def __init__(self, ok: bool = True):
         self.ok = ok
         self.sent: list[tuple[int, str]] = []
+        self.images: list[tuple[int, str]] = []
 
     async def send_text(self, chat_id: int, message: str) -> bool:
         self.sent.append((chat_id, message))
+        return self.ok
+
+    async def send_image_b64(self, chat_id: int, b64: str) -> bool:
+        self.images.append((chat_id, b64))
         return self.ok
 
 
@@ -302,6 +307,28 @@ class OutboxSenderTests(unittest.IsolatedAsyncioTestCase):
         with get_conn() as conn:
             row = conn.execute("SELECT status FROM bot_outbox").fetchone()
         self.assertEqual(row["status"], "SENT")
+
+    async def test_row_with_image_url_sends_the_image_after_the_text(self):
+        from unittest.mock import AsyncMock, patch
+
+        from app.services import iris_service
+        from app.services.room_features import post_to_room
+
+        post_to_room(7, "[메이플 이벤트] 썬데이 메이플", image_url="https://lwi.nexon.com/x.png")
+        client = FakeIrisClient(ok=True)
+        with patch.object(iris_service, "fetch_image_b64", AsyncMock(return_value="QUJD")) as fetch, \
+                patch.object(iris_service.asyncio, "sleep", AsyncMock()):
+            sent = await send_pending_outbox_once(self.repo, client)
+
+        self.assertEqual(sent, 1)
+        fetch.assert_awaited_once_with("https://lwi.nexon.com/x.png")
+        self.assertEqual([m for _, m in client.sent], ["[메이플 이벤트] 썬데이 메이플"])
+        self.assertEqual([b for _, b in client.images], ["QUJD"])
+
+    async def test_fetch_image_rejects_non_http_urls(self):
+        from app.services.iris_service import fetch_image_b64
+
+        self.assertIsNone(await fetch_image_b64("file:///etc/passwd"))
 
     async def test_failed_send_stays_pending_for_retry(self):
         self.repo.enqueue_outbox(1, "방", "메시지", "2020-01-01T00:00:00", "2020-01-01T00:00:00")

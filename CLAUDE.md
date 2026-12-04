@@ -70,7 +70,7 @@ Counted from the raw chat log, no LLM. `Resolver` credits each message to the us
 ### Self-acting features (`app/services/watchers.py`)
 
 `FeatureWatcher` (started in `app/__init__.py`, `ENABLE_FEATURE_WATCHER`) runs every minute and posts through `bot_outbox`:
-- MapleStory notices every 10 min and events ending within 3 days at 10:00 (`app/services/maple_watch.py`; per-room switches in `room_feature`, `app/services/room_features.py`). `!메이플알림 켜기` sends only important ones (`is_important`: every update note, with a light-model summary of big ones; Sunday Maple; client patch, emergency or extended maintenance; showcases); `!메이플알림 전체` sends every notice.
+- MapleStory notices every 10 min and events ending within 3 days at 10:00 (`app/services/maple_watch.py`; per-room switches in `room_feature`, `app/services/room_features.py`). `!메이플알림 켜기` sends only important ones (`is_important`: every update note, with a light-model summary of big ones; Sunday Maple; client patch, emergency or extended maintenance; showcases); `!메이플알림 전체` sends every notice. Sunday Maple is a poster, so its first `<img>` (`notice_image`) is stored in `bot_outbox.image_url` and the Iris sender downloads and sends it after the text (the legacy phone poller ignores it).
 - Bot patch notes (`app/services/patch_notes.py`): after a deploy has been up 30 min (not 22:00 to 10:00), commits since the last announced sha are turned into member-facing notes by the light model and posted to `!패치노트 켜기` rooms and the website notices. `[no patch note]` in a commit message skips it.
 - The owner's weekly bosses on Wednesday 21:00 to `REPORT_CHAT_ID`.
 - The weekly room report on Monday 10:00 to rooms that ran `!방리포트 켜기`.

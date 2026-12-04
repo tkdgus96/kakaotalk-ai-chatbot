@@ -47,8 +47,10 @@ def rooms_with(feature: str) -> list[int]:
     return [int(r["room_id"]) for r in rows]
 
 
-def post_to_room(room_id: int, message: str, dedup_key: str | None = None, when: datetime | None = None) -> bool:
-    """Queue a message for the Kakao bridge. Returns False if `dedup_key` was already queued."""
+def post_to_room(room_id: int, message: str, dedup_key: str | None = None, when: datetime | None = None,
+                 image_url: str | None = None) -> bool:
+    """Queue a message for the Kakao bridge. Returns False if `dedup_key` was already queued.
+    `image_url` is downloaded and sent right after the text (Iris sender only)."""
     now = now_kst()
     init_schema()
     with get_conn() as conn:
@@ -57,10 +59,11 @@ def post_to_room(room_id: int, message: str, dedup_key: str | None = None, when:
         room = conn.execute("SELECT room_name FROM chat_room WHERE room_id=?", (room_id,)).fetchone()
         conn.execute(
             """
-            INSERT INTO bot_outbox (room_id, room_name, message, status, scheduled_at, created_at, updated_at, dedup_key)
-            VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?)
+            INSERT INTO bot_outbox (room_id, room_name, message, status, scheduled_at, created_at, updated_at,
+                                    dedup_key, image_url)
+            VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)
             """,
             (room_id, room["room_name"] if room else str(room_id), message,
-             (when or now).isoformat(), now.isoformat(), now.isoformat(), dedup_key),
+             (when or now).isoformat(), now.isoformat(), now.isoformat(), dedup_key, image_url),
         )
     return True
