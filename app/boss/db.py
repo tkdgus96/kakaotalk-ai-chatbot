@@ -367,6 +367,7 @@ CREATE INDEX IF NOT EXISTS idx_recent_recommendation_lookup
             "ALTER TABLE ops_event ADD COLUMN inbound_ms INTEGER",
             "ALTER TABLE maple_api_key ADD COLUMN last_used_at TEXT",
             "ALTER TABLE llm_usage ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE bot_outbox ADD COLUMN image_url TEXT",
         ):
             try:
                 conn.execute(stmt)

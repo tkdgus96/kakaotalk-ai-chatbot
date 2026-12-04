@@ -87,6 +87,37 @@ class MapleImportantNoticeTests(TempDbCase):
         self.assertIn("중요 공지만", asyncio.run(mw.handle_maple_command(1, "a", "!메이플알림", [])))
 
 
+class SundayMapleImageTests(TempDbCase):
+    def test_first_image_reads_the_poster_src(self):
+        html_ = '<p>x</p><img src="https://lwi.nexon.com/maplestory/2026/1122_sundaymaple/a.png" alt="" style="width:100%">'
+        self.assertEqual(mw.first_image(html_), "https://lwi.nexon.com/maplestory/2026/1122_sundaymaple/a.png")
+        self.assertIsNone(mw.first_image("<p>no image</p>"))
+
+    def test_sunday_maple_notice_queues_its_image(self):
+        asyncio.run(mw.handle_maple_command(1, "a", "!메이플알림", ["켜기"]))
+        empty = {"notice": {"notice": []}, "notice-update": {"update_notice": []}, "notice-event": {"event_notice": []}}
+        lists = dict(empty, **{"notice-event": {"event_notice": [
+            {"notice_id": 5, "title": "썬데이 메이플"}, {"notice_id": 6, "title": "쇼케이스 라이브"}]}})
+        details = {5: '<img src="https://lwi.nexon.com/sm.png">', 6: '<img src="https://lwi.nexon.com/show.png">'}
+
+        async def fake_get(endpoint, **kw):
+            if endpoint.endswith("/detail"):
+                return {"contents": details[kw["notice_id"]]}
+            return fake_get.data[endpoint]
+
+        fake_get.data = empty
+        with patch.object(settings, "nexon_api_key", "k"), \
+                patch("app.tools.maplestory.nexon_get", side_effect=fake_get):
+            asyncio.run(mw.poll_notices())
+            fake_get.data = lists
+            asyncio.run(mw.poll_notices())
+        with get_conn() as conn:
+            rows = {r["message"].splitlines()[0]: r["image_url"] for r in conn.execute(
+                "SELECT message, image_url FROM bot_outbox WHERE room_id=1")}
+        self.assertEqual(rows["[메이플 이벤트] 썬데이 메이플"], "https://lwi.nexon.com/sm.png")
+        self.assertIsNone(rows["[메이플 이벤트] 쇼케이스 라이브"])
+
+
 class PatchNoteTests(TempDbCase):
     def run_once(self, head="b" * 40, commits=None, note=None, hour=15, settled=True):
         # monotonic() can be small on a freshly booted CI machine, so count back from now.

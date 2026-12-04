@@ -20,6 +20,7 @@ legacy rooms must be seeded via the IRIS_ROOM_MAP env ("chat_id:room_id,...").
 from __future__ import annotations
 
 import asyncio
+import base64
 import json as jsonlib
 from dataclasses import dataclass
 from datetime import datetime
@@ -586,7 +587,37 @@ async def send_pending_outbox_once(repo, client: IrisClient, limit: int = 10) ->
         if await client.send_text(chat_id, r["message"]):
             await asyncio.to_thread(repo.ack_outbox, r["id"], "SENT", now_kst().isoformat())
             sent += 1
+            image_url = r["image_url"] if "image_url" in r.keys() else None
+            if image_url:
+                # The text already went out, so a failed image is logged, not retried.
+                b64 = await fetch_image_b64(image_url)
+                if b64:
+                    await asyncio.sleep(0.7)
+                    await client.send_image_b64(chat_id, b64)
     return sent
+
+
+_MAX_IMAGE_BYTES = 8 * 1024 * 1024
+
+
+async def fetch_image_b64(url: str) -> str | None:
+    """Download an image for an outbox row. None if it is not an http(s) image or too big."""
+    if not url.startswith(("https://", "http://")):
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
+            res = await client.get(url)
+        if res.status_code != 200 or not res.headers.get("content-type", "").startswith("image/"):
+            logger.warning("outbox image fetch status=%s type=%s url=%s",
+                           res.status_code, res.headers.get("content-type"), url)
+            return None
+        if len(res.content) > _MAX_IMAGE_BYTES:
+            logger.warning("outbox image too big (%d bytes) url=%s", len(res.content), url)
+            return None
+        return base64.b64encode(res.content).decode()
+    except Exception as e:
+        logger.warning("outbox image fetch failed url=%s err=%s", url, e)
+        return None
 
 
 async def run_outbox_sender(repo, client: IrisClient | None = None):

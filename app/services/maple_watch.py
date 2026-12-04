@@ -4,6 +4,7 @@
   (with a short summary of the patch notes), Sunday Maple, game maintenance
   (client patch, emergency or extended maintenance) and showcases. Rooms that
   chose `!메이플알림 전체` get every notice. Checked every 10 minutes.
+  Sunday Maple is a poster image, so its first image is sent after the text.
 - Events ending within a few days are listed once a day in the same rooms.
 - `!내보스` lists the bot owner's characters with weekly bosses left. The
   scheduler API only answers for characters of the account that owns the API
@@ -51,6 +52,10 @@ _PATCH_SYS = (
     "불릿마다 한 줄, '- '로 시작해 써라. 원문에 없는 내용은 쓰지 마라. 마크다운 볼드나 헤더는 쓰지 마라."
 )
 _SEEN_KEEP = 200
+# Notices whose content is a poster: the first image of the post is sent to the room.
+_IMAGE_NOTICE = re.compile(r"썬데이\s*메이플")
+_DETAIL = {"notice": "notice/detail", "notice-update": "notice-update/detail", "notice-event": "notice-event/detail"}
+_IMG_SRC = re.compile(r"""<img[^>]+src=["'](https?://[^"']+)["']""", re.I)
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -135,6 +140,25 @@ async def summarize_update(item: dict) -> str | None:
         return None
 
 
+def first_image(contents: str) -> str | None:
+    m = _IMG_SRC.search(contents or "")
+    return html.unescape(m.group(1)) if m else None
+
+
+async def notice_image(endpoint: str, item: dict) -> str | None:
+    """Poster image URL for notices like Sunday Maple. None for other notices or on any failure."""
+    if not _IMAGE_NOTICE.search(item.get("title") or ""):
+        return None
+    try:
+        from app.tools.maplestory import nexon_get
+
+        detail = await nexon_get(_DETAIL[endpoint], notice_id=item["notice_id"])
+        return first_image(detail.get("contents") or "")
+    except Exception as e:
+        logger.warning("notice image failed for %s: %s", item.get("notice_id"), e)
+        return None
+
+
 def format_notice(label: str, item: dict, summary: str | None = None) -> str:
     line = f"[메이플 {label}] {item.get('title', '').strip()}"
     start, end = _parse_time(item.get("date_event_start")), _parse_time(item.get("date_event_end"))
@@ -165,8 +189,10 @@ async def poll_notices() -> int:
                 continue
             summary = await summarize_update(item) if endpoint == "notice-update" else None
             text = format_notice(label, item, summary)
+            image = await notice_image(endpoint, item)
             for room_id in targets:
-                if post_to_room(room_id, text, dedup_key=f"maple:{endpoint}:{item['notice_id']}:{room_id}"):
+                if post_to_room(room_id, text, dedup_key=f"maple:{endpoint}:{item['notice_id']}:{room_id}",
+                                image_url=image):
                     queued += 1
     return queued
 

@@ -242,7 +242,7 @@ class BossRepository:
         with get_conn() as conn:
             return conn.execute(
                 """
-                SELECT id, room_id, room_name, message
+                SELECT id, room_id, room_name, message, image_url
                 FROM bot_outbox
                 WHERE status='PENDING' AND scheduled_at<=?
                 ORDER BY id ASC
