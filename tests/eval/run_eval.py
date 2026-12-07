@@ -149,7 +149,7 @@ async def main():
     parser.add_argument("--filter", help="substring match on case id")
     parser.add_argument("--variant", help="prompt variant to test (default/formal/playful)")
     parser.add_argument("--model", help="model spec for every chat turn, e.g. gpt-6.1-terra or compat:qwen/qwen3.6-35b-a3b")
-    parser.add_argument("--judge", default="gpt-4o-mini", help="judge model (keep it fixed across runs you compare)")
+    parser.add_argument("--judge", default="gpt-6.1-terra", help="judge model (keep it fixed across runs you compare)")
     parser.add_argument("--out", help="write the results as JSON to this path")
     args = parser.parse_args()
 
@@ -169,7 +169,10 @@ async def main():
         print("No cases matched.")
         return 1
 
-    judge = ChatOpenAI(model=args.judge, api_key=settings.openai_api_key, temperature=0)
+    from app.llm_factory import make_chat_model
+
+    # Through the factory: GPT-6 only takes temperature 0 with reasoning off.
+    judge = make_chat_model(args.judge, temperature=0)
 
     print(f"Running {len(cases)} cases...\n")
     results = []
