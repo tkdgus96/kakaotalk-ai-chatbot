@@ -211,6 +211,23 @@ def context_stats(days: float) -> dict:
     return {"turns": len(rows), "blocks": blocks}
 
 
+BACKSTOP_LABELS = {"image": "이미지", "notify": "알림", "fresh": "최신 정보", "menu": "메뉴"}
+
+
+def backstop_counts(days: float) -> list[tuple[str, int]]:
+    """(rule, times fired) from graph._BACKSTOPS, most first."""
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT name, COUNT(*) c FROM ops_event WHERE kind='backstop' AND created_at >= ? "
+                "GROUP BY name ORDER BY c DESC", (_cutoff(days),)
+            ).fetchall()
+        return [(str(r["name"]), int(r["c"])) for r in rows]
+    except Exception as e:
+        logger.warning("backstop_counts failed: %s", e)
+        return []
+
+
 def event_count(kind: str, days: float, name: str | None = None) -> int:
     try:
         with get_conn() as conn:

@@ -144,6 +144,13 @@ def build_report(days: int = 1, detailed: bool = False, admin_spend: tuple | Non
             lines.append(f"- {row['name']} {row['calls']}회 (평균 {_fmt_ms(row['avg_ms'])}{fail_txt})")
         lines.append("")
 
+    # Backstops: the model skipped a required tool and was made to call it.
+    fired = ops_service.backstop_counts(days)
+    if fired:
+        lines.append("[도구 강제 재시도] " + ", ".join(
+            f"{ops_service.BACKSTOP_LABELS.get(n, n)} {c}회" for n, c in fired))
+        lines.append("")
+
     # Context size per turn (tokens), to decide whether any block needs a budget.
     ctx = ops_service.context_stats(days)
     if ctx["blocks"]:

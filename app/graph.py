@@ -1,7 +1,8 @@
 import asyncio
 import json
 from datetime import datetime, timedelta
-from typing import Annotated, TypedDict
+from dataclasses import dataclass
+from typing import Annotated, Callable, TypedDict
 import re
 
 from langchain_core.documents import Document
@@ -788,65 +789,62 @@ async def chat(state: ChatState) -> dict:
         # stay on the full model so tool-calling is reliable.
         response = await llm_with_tools.ainvoke(messages, config=usage)
 
-    # Reliability backstop for the LLM's own capability-refusal: if it answered
-    # in text with "I can't generate images" instead of calling the tool, force
-    # generate_image once. This does NOT pattern-match the user's request (that's
-    # the LLM's job) — it only catches the model wrongly denying a capability it
-    # has. Such a refusal only occurs when the user did ask for an image.
-    if (
-        not getattr(response, "tool_calls", None)
-        and not _already_forced(state)
-        and _is_image_capability_refusal(text_of(response))
-    ):
-        forced = await llm_force_image.ainvoke(messages, config=usage)
-        return {"messages": [forced], "_forced_tool": True}
-
-    # A notification request answered in text ("알려줄게!") registers nothing:
-    # the user believes an alert exists that never fires. Force the tool once.
-    if (
-        not getattr(response, "tool_calls", None)
-        and not _already_forced(state)
-        and _asks_for_notification(query)
-    ):
-        nudge = SystemMessage(
-            content="사용자가 알림을 요청했어. 말로만 '알려줄게'라고 답하면 실제로는 등록되지 않아. "
-            "반드시 알맞은 도구를 호출해서 등록해: 일회성 시각은 create_reminder, 주가 조건은 create_price_alert, "
-            "비/눈 예보는 create_rain_alert, 매일·매주 반복은 schedule_recurring_reminder."
-        )
-        forced = await llm_with_tools_required.ainvoke(messages + [nudge], config=usage)
-        return {"messages": [forced], "_forced_tool": True}
-
-    # Anti-hallucination: if the question needs fresh/computed facts but the
-    # model answered from memory (no tool call), force one tool-using retry.
-    if (
-        not getattr(response, "tool_calls", None)
-        and not _already_forced(state)
-        and _needs_fresh_tool(query)
-    ):
-        nudge = SystemMessage(
-            content="이 질문은 최신 정보나 정확한 계산이 필요해. 추측하지 말고 반드시 적절한 "
-            "도구(web_search/get_stock_quote/get_weather/calculate 등)를 호출해서 확인한 뒤 답해."
-        )
-        forced = await llm_with_tools_required.ainvoke(messages + [nudge], config=usage)
-        return {"messages": [forced], "_forced_tool": True}
-
-    # Menu asks ("!저메추", "!ㅁㅁㅈ") answered without recommend_menu repeat the
-    # same "국물 요리 어때?" or echo an old conversation; force the tool once.
-    if (
-        not getattr(response, "tool_calls", None)
-        and not _already_forced(state)
-        and _is_menu_ask(query)
-    ):
-        nudge = SystemMessage(
-            content="메뉴 추천 요청이야. 기억이나 이전 대화로 답하지 말고 recommend_menu를 호출해서 "
-            "끼니·날씨·최근 추천을 확인한 뒤 하나를 골라. 사용자가 후보를 직접 줬으면 pick_one."
-        )
-        forced = await llm_with_tools_required.ainvoke(messages + [nudge], config=usage)
-        return {"messages": [forced], "_forced_tool": True}
+    # Backstops: the model answered in text where it had to call a tool. The first
+    # matching rule forces one tool call (see _BACKSTOPS); recorded per rule.
+    if not getattr(response, "tool_calls", None) and not _already_forced(state):
+        reply = text_of(response)
+        for rule in _BACKSTOPS:
+            if rule.applies(query, reply):
+                extra = [SystemMessage(content=rule.nudge)] if rule.nudge else []
+                forced = await globals()[rule.model].ainvoke(messages + extra, config=usage)
+                await asyncio.to_thread(_record_backstop, rule.name, room_id, sender)
+                return {"messages": [forced], "_forced_tool": True}
 
     if not getattr(response, "tool_calls", None):
         response.content = _normalize_chat_output(text_of(response))
     return {"messages": [response]}
+
+
+@dataclass(frozen=True)
+class Backstop:
+    """One rule: when `applies(query, reply)` is true for a text-only answer, call
+    the model named `model` (a module attribute, so tests can patch it) with
+    `nudge` appended. Rules run in order; only the first match fires."""
+    name: str
+    applies: Callable[[str, str], bool]
+    nudge: str | None
+    model: str = "llm_with_tools_required"
+
+
+_BACKSTOPS = (
+    # The model denied a capability it has ("그림은 못 그려"). This only matches the
+    # model's own refusal, not the user's request; refusals only follow image asks.
+    Backstop("image", lambda q, r: _is_image_capability_refusal(r), None, "llm_force_image"),
+    # "알려줄게!" in text registers nothing: the user believes an alert exists that never fires.
+    Backstop("notify", lambda q, r: _asks_for_notification(q),
+             "사용자가 알림을 요청했어. 말로만 '알려줄게'라고 답하면 실제로는 등록되지 않아. "
+             "반드시 알맞은 도구를 호출해서 등록해: 일회성 시각은 create_reminder, 주가 조건은 create_price_alert, "
+             "비/눈 예보는 create_rain_alert, 매일·매주 반복은 schedule_recurring_reminder."),
+    # Fresh or computed facts answered from memory.
+    Backstop("fresh", lambda q, r: _needs_fresh_tool(q),
+             "이 질문은 최신 정보나 정확한 계산이 필요해. 추측하지 말고 반드시 적절한 "
+             "도구(web_search/get_stock_quote/get_weather/calculate 등)를 호출해서 확인한 뒤 답해."),
+    # Menu asks ("!저메추", "!ㅁㅁㅈ") without recommend_menu repeat "국물 요리 어때?".
+    Backstop("menu", lambda q, r: _is_menu_ask(q),
+             "메뉴 추천 요청이야. 기억이나 이전 대화로 답하지 말고 recommend_menu를 호출해서 "
+             "끼니·날씨·최근 추천을 확인한 뒤 하나를 골라. 사용자가 후보를 직접 줬으면 pick_one."),
+)
+
+
+def _record_backstop(name: str, room_id, sender) -> None:
+    """How often each rule fires = how often the model skipped a required tool on
+    its own. Compare it before and after changing models or the tool list."""
+    try:
+        from app.services.ops_service import record_event
+
+        record_event("backstop", name, room_id, sender)
+    except Exception:
+        pass
 
 
 def _already_forced(state) -> bool:
