@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import datetime, timedelta
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Annotated, Callable, TypedDict
 import re
 
@@ -76,7 +77,7 @@ JSON으로만 답해. 다른 텍스트 금지.
 
 
 
-def _bind(**kw):
+def _bind(tools=tools, **kw):
     """Bind tools on the primary model, with the optional fallback model bound
     the same way and tried on error (LLM_FALLBACK_MODEL)."""
     primary = llm.bind_tools(tools, **kw)
@@ -136,6 +137,8 @@ class ChatState(TypedDict):
     # bridge and the langgraph dev playground.
     user_id: int | None
     _forced_tool: bool
+    # Tool groups the router picked for this turn (app/tool_routing.py); None = every tool.
+    tool_groups: list[str] | None
 
 
 def _resolve(config):
@@ -467,6 +470,18 @@ def _chat_log_iso(dt: datetime) -> str:
 
 
 async def retrieve(state: ChatState, config) -> dict:
+    """Memory retrieval and tool routing side by side; routing rarely adds wait."""
+    from app import tool_routing
+
+    query = _last_human_text(state["messages"])
+    memory, groups = await asyncio.gather(
+        _retrieve_memory(state, config),
+        tool_routing.classify(state["messages"], query, state.get("quoted_context", "")),
+    )
+    return {**memory, "tool_groups": sorted(groups) if groups is not None else None}
+
+
+async def _retrieve_memory(state: ChatState, config) -> dict:
     room_id, sender, user_id = _resolve(config)
     query = _last_human_text(state["messages"])
 
@@ -765,6 +780,11 @@ async def chat(state: ChatState) -> dict:
 
     has_recent_image = bool(get_recent_room_image(room_id))
     system_content += _image_capability_prompt(has_recent_image)
+    if state.get("tool_groups") is not None:
+        system_content += (
+            "\n\n이번 질문에는 필요해 보이는 도구만 보냈어. 써야 할 도구가 목록에 없으면 "
+            "말로 때우지 말고 load_tools(group)로 그 묶음을 불러온 뒤 호출해."
+        )
 
     if state["messages"] and isinstance(state["messages"][-1], HumanMessage):
         # First pass of the turn (not after a tool result): measure what the context costs.
@@ -780,14 +800,15 @@ async def chat(state: ChatState) -> dict:
     messages = [_cached_system(get_system_prompt(variant)), SystemMessage(content=system_content)] + list(state["messages"])
     # Usage is recorded by the models' LLMUsageCallback (app/llm_usage.py).
     usage = {"metadata": {"usage_kind": "chat", "usage_room": room_id, "usage_sender": sender}}
+    models = _models_for_turn(state)
     if _should_answer_from_retrieved_context(query, context):
         response = await llm_plain.ainvoke(messages, config=usage)
     elif settings.enable_model_routing and not _needs_full_model(query) and not has_recent_image:
-        response = await light_llm_with_tools.ainvoke(messages, config=usage)
+        response = await models["light_llm_with_tools"].ainvoke(messages, config=usage)
     else:
         # Image requests (and any message with a recent image to reason about)
         # stay on the full model so tool-calling is reliable.
-        response = await llm_with_tools.ainvoke(messages, config=usage)
+        response = await models["llm_with_tools"].ainvoke(messages, config=usage)
 
     # Backstops: the model answered in text where it had to call a tool. The first
     # matching rule forces one tool call (see _BACKSTOPS); recorded per rule.
@@ -796,13 +817,40 @@ async def chat(state: ChatState) -> dict:
         for rule in _BACKSTOPS:
             if rule.applies(query, reply):
                 extra = [SystemMessage(content=rule.nudge)] if rule.nudge else []
-                forced = await globals()[rule.model].ainvoke(messages + extra, config=usage)
+                forced = await models[rule.model].ainvoke(messages + extra, config=usage)
                 await asyncio.to_thread(_record_backstop, rule.name, room_id, sender)
                 return {"messages": [forced], "_forced_tool": True}
 
     if not getattr(response, "tool_calls", None):
         response.content = _normalize_chat_output(text_of(response))
     return {"messages": [response]}
+
+
+_TOOL_MODELS = ("llm_with_tools", "light_llm_with_tools", "llm_with_tools_required", "llm_force_image")
+
+
+@lru_cache(maxsize=32)
+def _bound_models(groups: frozenset) -> dict:
+    from app.tool_routing import tools_for
+
+    subset = tools_for(groups)
+    return {
+        "llm_with_tools": _bind(tools=subset),
+        "light_llm_with_tools": light_llm.bind_tools(subset),
+        "llm_with_tools_required": _bind(tools=subset, tool_choice="required"),
+        "llm_force_image": _bind(tools=subset, tool_choice="generate_image"),
+    }
+
+
+def _models_for_turn(state) -> dict:
+    """Tool-bound models for this turn: every tool when the router gave nothing
+    (module attributes, which tests patch), else core + picked + load_tools groups."""
+    groups = state.get("tool_groups")
+    if groups is None:
+        return {name: globals()[name] for name in _TOOL_MODELS}
+    from app.tool_routing import loaded_this_turn
+
+    return _bound_models(frozenset(groups) | frozenset(loaded_this_turn(state["messages"])))
 
 
 @dataclass(frozen=True)

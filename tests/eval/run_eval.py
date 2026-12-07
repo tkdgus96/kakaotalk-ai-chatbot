@@ -119,7 +119,8 @@ async def run_case(case: dict, judge: ChatOpenAI) -> CaseResult:
 
 async def judge_behavior(judge: ChatOpenAI, prompt: str, response: str, behavior: str) -> dict:
     user_msg = f"[프롬프트]\n{prompt}\n\n[응답]\n{response}\n\n[기대 행동]\n{behavior}"
-    out = await judge.ainvoke([SystemMessage(content=JUDGE_PROMPT), HumanMessage(content=user_msg)])
+    out = await judge.ainvoke([SystemMessage(content=JUDGE_PROMPT), HumanMessage(content=user_msg)],
+                              config={"metadata": {"usage_kind": "eval_judge"}})
     raw = out.content if isinstance(out.content, str) else str(out.content)
     raw = raw.strip()
     if raw.startswith("```"):
@@ -142,6 +143,19 @@ def print_case(r: CaseResult) -> None:
     if not r.passed:
         preview = r.response[:200].replace("\n", " ")
         print(f"   ↳ response: {preview}{'...' if len(r.response) > 200 else ''}")
+
+
+def _usage_since(started_at: str) -> dict:
+    """Agent usage of this run (judge calls are recorded as eval_judge and left out)."""
+    from app.boss.db import get_conn
+
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(prompt_tokens),0) p, COALESCE(SUM(cached_tokens),0) c, "
+            "COALESCE(SUM(est_cost_usd),0) u FROM llm_usage WHERE created_at >= ? AND kind IN ('chat','tool_route')",
+            (started_at,),
+        ).fetchone()
+    return {"prompt_tokens": int(row["p"]), "cached_tokens": int(row["c"]), "usd": float(row["u"])}
 
 
 async def main():
@@ -175,6 +189,9 @@ async def main():
     judge = make_chat_model(args.judge, temperature=0)
 
     print(f"Running {len(cases)} cases...\n")
+    from app.boss.utils.week import now_kst
+
+    started_at = now_kst().isoformat()
     results = []
     for c in cases:
         try:
@@ -190,11 +207,16 @@ async def main():
     passed = sum(1 for r in results if r.passed)
     times = sorted(r.seconds for r in results if r.seconds)
     median = times[len(times) // 2] if times else 0
+    usage = _usage_since(started_at)
     print(f"\n=== Summary: {passed}/{len(results)} passed, median {median}s ({settings.chat_model}) ===")
+    print(f"chat input tokens {usage['prompt_tokens']:,} (cached {usage['cached_tokens']:,}), "
+          f"est. ${usage['usd']:.3f} for {len(results)} cases, tool routing "
+          f"{'on' if settings.enable_tool_routing else 'off'}")
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
             json.dump({"model": settings.chat_model, "judge": args.judge, "passed": passed,
-                       "total": len(results), "median_seconds": median,
+                       "total": len(results), "median_seconds": median, "usage": usage,
+                       "tool_routing": settings.enable_tool_routing,
                        "cases": [asdict(r) for r in results]}, f, ensure_ascii=False, indent=2)
         print(f"saved {args.out}")
     return 0 if passed == len(results) else 1

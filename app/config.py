@@ -59,6 +59,7 @@ class Settings:
     openai_compat_base_url: str
     openai_compat_api_key: str
     llm_timeout_seconds: float
+    enable_tool_routing: bool
     enable_model_routing: bool
     light_model: str
     image_gen_model: str
@@ -158,6 +159,7 @@ settings = Settings(
     openai_compat_base_url=os.getenv("OPENAI_COMPAT_BASE_URL", "").strip(),
     openai_compat_api_key=os.getenv("OPENAI_COMPAT_API_KEY", "").strip(),
     llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "90")),
+    enable_tool_routing=os.getenv("ENABLE_TOOL_ROUTING", "true").lower() in {"1", "true", "yes", "on"},
     enable_model_routing=os.getenv("ENABLE_MODEL_ROUTING", "true").lower() in {"1", "true", "yes", "on"},
     light_model=os.getenv("LIGHT_MODEL", "gpt-4o-mini"),
     image_gen_model=os.getenv("IMAGE_GEN_MODEL", "gpt-image-2"),
