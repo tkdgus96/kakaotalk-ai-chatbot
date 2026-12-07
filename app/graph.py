@@ -22,7 +22,7 @@ from app.chat_log import (
 )
 from app.config import settings
 from app.dependencies import fact_extractor_llm, fallback_llm, light_llm, llm, user_profile_store, vectorstore
-from app.llm_factory import model_name, with_fallback
+from app.llm_factory import model_name, parse_model_spec, with_fallback
 from app.memory_policy import validate_memory_fact
 from app.persona import ensure_persona
 from app.recommendation import (
@@ -82,6 +82,28 @@ def _bind(**kw):
     primary = llm.bind_tools(tools, **kw)
     fb = fallback_llm.bind_tools(tools, **kw) if fallback_llm is not None else None
     return with_fallback(primary, fb)
+
+
+_ALL_OPENAI = all(
+    parse_model_spec(spec)[0] in ("openai", "azure_openai")
+    for spec in (settings.chat_model, settings.light_model, settings.fallback_model) if spec
+)
+
+
+def _cached_system(prompt: str) -> SystemMessage:
+    """The fixed system prompt with an explicit prompt-cache breakpoint at its end.
+
+    GPT-5.6+ models write the cache at the end of the last message and read it only
+    at a few boundaries, so with the time and memory in the same system message as
+    the fixed prompt nothing was ever read back (2026-12-07: cached_tokens 0 on every
+    chat call, while each call paid the 1.25x cache-write rate). With the breakpoint
+    here, the tools and this prompt (~11.7k tokens) are read at the cached rate.
+    Other providers would reject the extra key, so they get plain text."""
+    if not _ALL_OPENAI:
+        return SystemMessage(content=prompt)
+    return SystemMessage(content=[
+        {"type": "text", "text": prompt, "prompt_cache_breakpoint": {"mode": "explicit"}},
+    ])
 
 
 llm_plain = with_fallback(llm, fallback_llm)
@@ -670,9 +692,10 @@ async def chat(state: ChatState) -> dict:
 
     variant = settings.prompt_variant_overrides.get(room_id, settings.default_prompt_variant)
     now_str = now_kst().strftime("%Y-%m-%d %H:%M:%S %A KST")
+    # Everything below changes per turn, so it goes in a second system message;
+    # the first one (fixed prompt) is the prompt-cache prefix (see _cached_system).
     system_content = (
-        get_system_prompt(variant)
-        + f"\n\n현재 시각: {now_str}\n현재 방 ID(room_id): {room_id}\n현재 대화 상대: {sender}"
+        f"현재 시각: {now_str}\n현재 방 ID(room_id): {room_id}\n현재 대화 상대: {sender}"
     )
     if persona:
         system_content += f"\n\n이 단톡방의 분위기 / 페르소나 가이드:\n{persona}"
@@ -723,7 +746,7 @@ async def chat(state: ChatState) -> dict:
     has_recent_image = bool(get_recent_room_image(room_id))
     system_content += _image_capability_prompt(has_recent_image)
 
-    messages = [SystemMessage(content=system_content)] + list(state["messages"])
+    messages = [_cached_system(get_system_prompt(variant)), SystemMessage(content=system_content)] + list(state["messages"])
     if _should_answer_from_retrieved_context(query, context):
         response = await llm_plain.ainvoke(messages)
         used_model = CHAT_MODEL_NAME

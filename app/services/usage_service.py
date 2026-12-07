@@ -86,13 +86,22 @@ def _price_key(model: str) -> str:
     return name
 
 
-def _token_cost(model: str, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> float:
-    """prompt_tokens includes cached_tokens, as OpenAI reports it."""
+# GPT-5.6 and later bill prompt tokens written to the cache (default 30m lifetime)
+# at 1.25x the input rate (OpenAI prompt caching guide, checked 2026-12-07).
+CACHE_WRITE_MULT = 1.25
+_CACHE_WRITE_PREFIXES = ("gpt-5.6", "gpt-6")
+
+
+def _token_cost(model: str, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0,
+                cache_write_tokens: int = 0) -> float:
+    """prompt_tokens includes cached and cache-write tokens, as OpenAI reports it."""
     key = _price_key(model)
     rate_in, rate_out = PRICING.get(key, _DEFAULT_TOKEN_RATE)
     cached = min(max(cached_tokens, 0), prompt_tokens)
+    written = min(max(cache_write_tokens, 0), prompt_tokens - cached)
     rate_cached = CACHED_PRICING.get(key, rate_in)
-    return ((prompt_tokens - cached) * rate_in + cached * rate_cached
+    rate_write = rate_in * CACHE_WRITE_MULT if key.startswith(_CACHE_WRITE_PREFIXES) else rate_in
+    return ((prompt_tokens - cached - written) * rate_in + cached * rate_cached + written * rate_write
             + completion_tokens * rate_out) / 1_000_000
 
 
@@ -105,10 +114,11 @@ def record_usage(
     sender: str | None = None,
     cached_tokens: int = 0,
     extra_usd: float = 0.0,
+    cache_write_tokens: int = 0,
 ) -> None:
     """extra_usd: per-call fees outside the token price (web search calls)."""
     try:
-        cost = _token_cost(model, prompt_tokens, completion_tokens, cached_tokens) + extra_usd
+        cost = _token_cost(model, prompt_tokens, completion_tokens, cached_tokens, cache_write_tokens) + extra_usd
         with get_conn() as conn:
             conn.execute(
                 "INSERT INTO llm_usage (room_id, sender, kind, model, prompt_tokens, "
@@ -163,12 +173,16 @@ def record_message_usage(response, kind: str, model: str, room_id=None, sender=N
     """Extract token usage from a LangChain AIMessage and record it."""
     meta = getattr(response, "usage_metadata", None) or {}
     details = meta.get("input_token_details") or {}
+    # LangChain does not map cache writes yet; read them from the raw usage.
+    raw = ((getattr(response, "response_metadata", None) or {}).get("token_usage") or {})
+    written = (raw.get("prompt_tokens_details") or {}).get("cache_write_tokens") or 0
     record_usage(
         kind, model,
         int(meta.get("input_tokens", 0) or 0),
         int(meta.get("output_tokens", 0) or 0),
         room_id, sender,
         cached_tokens=int(details.get("cache_read", 0) or 0),
+        cache_write_tokens=int(written),
     )
 
 

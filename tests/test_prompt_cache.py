@@ -1,0 +1,54 @@
+import unittest
+from unittest.mock import patch
+
+from langchain_core.messages import AIMessage
+
+from app import graph
+from app.services import usage_service as us
+
+
+class CachedSystemTests(unittest.TestCase):
+    def test_openai_gets_a_breakpoint_at_the_end_of_the_fixed_prompt(self):
+        with patch.object(graph, "_ALL_OPENAI", True):
+            msg = graph._cached_system("고정 프롬프트")
+        self.assertEqual(msg.content, [{"type": "text", "text": "고정 프롬프트",
+                                        "prompt_cache_breakpoint": {"mode": "explicit"}}])
+
+    def test_other_providers_get_plain_text(self):
+        with patch.object(graph, "_ALL_OPENAI", False):
+            self.assertEqual(graph._cached_system("고정").content, "고정")
+
+    def test_fixed_prompt_has_no_per_turn_values(self):
+        # The cache prefix must not change between turns.
+        prompt = graph.get_system_prompt("default")
+        self.assertNotIn("현재 시각:", prompt)
+        self.assertNotIn("현재 방 ID", prompt)
+
+
+class CacheWriteCostTests(unittest.TestCase):
+    def test_writes_cost_more_and_reads_less_on_gpt6(self):
+        plain = us._token_cost("gpt-6.1-terra", 10_000, 0)
+        written = us._token_cost("gpt-6.1-terra", 10_000, 0, cache_write_tokens=10_000)
+        read = us._token_cost("gpt-6.1-terra", 10_000, 0, cached_tokens=10_000)
+        self.assertAlmostEqual(plain, 0.01)
+        self.assertAlmostEqual(written, 0.0125)
+        self.assertAlmostEqual(read, 0.0005)
+
+    def test_older_models_have_no_write_premium(self):
+        self.assertAlmostEqual(us._token_cost("gpt-4o-mini", 10_000, 0, cache_write_tokens=10_000),
+                               us._token_cost("gpt-4o-mini", 10_000, 0))
+
+    def test_record_message_usage_reads_cache_writes_from_raw_usage(self):
+        resp = AIMessage(content="hi", usage_metadata={
+            "input_tokens": 11720, "output_tokens": 7, "total_tokens": 11727,
+            "input_token_details": {"cache_read": 11695}})
+        resp.response_metadata = {"token_usage": {"prompt_tokens_details": {"cached_tokens": 11695,
+                                                                            "cache_write_tokens": 25}}}
+        with patch.object(us, "record_usage") as rec:
+            us.record_message_usage(resp, "chat", "gpt-6.1-terra")
+        self.assertEqual(rec.call_args.kwargs["cached_tokens"], 11695)
+        self.assertEqual(rec.call_args.kwargs["cache_write_tokens"], 25)
+
+
+if __name__ == "__main__":
+    unittest.main()
