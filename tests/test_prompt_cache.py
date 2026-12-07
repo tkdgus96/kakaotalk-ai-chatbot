@@ -52,3 +52,36 @@ class CacheWriteCostTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompatProviderTests(unittest.TestCase):
+    def test_compat_spec_uses_the_configured_base_url(self):
+        from app import llm_factory
+        from app.config import settings
+
+        with patch.object(settings, "openai_compat_base_url", "http://localhost:1234/v1"), \
+                patch.object(settings, "openai_compat_api_key", ""):
+            m = llm_factory.make_chat_model("compat:qwen/qwen3.6-35b-a3b")
+        self.assertEqual(m.model_name, "qwen/qwen3.6-35b-a3b")
+        self.assertEqual(str(m.openai_api_base), "http://localhost:1234/v1")
+
+    def test_compat_without_base_url_fails_clearly(self):
+        from app import llm_factory
+        from app.config import settings
+
+        with patch.object(settings, "openai_compat_base_url", ""):
+            with self.assertRaises(RuntimeError):
+                llm_factory.make_chat_model("compat:x")
+
+
+class BreakpointModelTests(unittest.TestCase):
+    def test_only_gpt56_and_later_openai_models(self):
+        ok = graph._supports_breakpoint
+        self.assertTrue(ok("gpt-6.1-terra"))
+        self.assertTrue(ok("gpt-6-luna"))
+        self.assertTrue(ok("gpt-5.6-luna"))
+        self.assertFalse(ok("gpt-4o"))
+        self.assertFalse(ok("gpt-4o-mini"))
+        self.assertFalse(ok("gpt-5.4-mini"))
+        self.assertFalse(ok("compat:qwen/qwen3.6-35b-a3b"))
+        self.assertFalse(ok("anthropic:claude-haiku-5-5"))

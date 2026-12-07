@@ -3,6 +3,11 @@
 Usage:
     python -m tests.eval.run_eval                    # run all cases
     python -m tests.eval.run_eval --filter weather   # run cases whose id contains 'weather'
+    python -m tests.eval.run_eval --model compat:qwen/qwen3.6-35b-a3b --out qwen.json
+        # every chat turn on that model (chat + light), results saved as JSON
+
+`--model` is applied through the environment before anything from `app` is
+imported: importing `app.config` runs `app/__init__.py`, which builds the models.
 
 Outputs a pass/fail summary and per-case behavior judgments.
 """
@@ -12,14 +17,29 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
-from dataclasses import dataclass
+import time
+from dataclasses import asdict, dataclass
+
+
+def _model_from_argv(argv: list[str]) -> str | None:
+    for i, a in enumerate(argv):
+        if a == "--model" and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith("--model="):
+            return a.split("=", 1)[1]
+    return None
+
+
+if _model := _model_from_argv(sys.argv):
+    os.environ["CHAT_MODEL"] = os.environ["LIGHT_MODEL"] = _model
+    os.environ["LLM_FALLBACK_MODEL"] = ""  # a fallback would hide the candidate's errors
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
 from app.config import settings
-from app.graph import graph
 from tests.eval.golden_set import CASES
 
 JUDGE_PROMPT = """\
@@ -45,6 +65,7 @@ class CaseResult:
     tools_called: list[str]
     behavior_judgments: list[dict]
     response: str
+    seconds: float = 0.0
 
 
 def load_cases(filter_substr: str | None) -> list[dict]:
@@ -55,8 +76,12 @@ def load_cases(filter_substr: str | None) -> list[dict]:
 
 
 async def run_case(case: dict, judge: ChatOpenAI) -> CaseResult:
+    from app.graph import graph
+
     state_in = {"messages": [HumanMessage(content=case["prompt"])]}
+    started = time.monotonic()
     result = await graph.ainvoke(state_in)
+    seconds = time.monotonic() - started
 
     tools_called: list[str] = []
     final_ai_content = ""
@@ -88,6 +113,7 @@ async def run_case(case: dict, judge: ChatOpenAI) -> CaseResult:
         tools_called=tools_called,
         behavior_judgments=behavior_judgments,
         response=final_ai_content,
+        seconds=round(seconds, 1),
     )
 
 
@@ -109,7 +135,7 @@ async def judge_behavior(judge: ChatOpenAI, prompt: str, response: str, behavior
 
 def print_case(r: CaseResult) -> None:
     mark = "✅" if r.passed else "❌"
-    print(f"{mark} {r.case_id}  (tools: {r.tool_check}, called={r.tools_called})")
+    print(f"{mark} {r.case_id}  ({r.seconds}s, tools: {r.tool_check}, called={r.tools_called})")
     for j in r.behavior_judgments:
         verdict_mark = "  ✓" if j["verdict"] == "pass" else "  ✗"
         print(f"{verdict_mark} {j['behavior']}  — {j.get('reason','')}")
@@ -122,7 +148,12 @@ async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--filter", help="substring match on case id")
     parser.add_argument("--variant", help="prompt variant to test (default/formal/playful)")
+    parser.add_argument("--model", help="model spec for every chat turn, e.g. gpt-6.1-terra or compat:qwen/qwen3.6-35b-a3b")
+    parser.add_argument("--judge", default="gpt-4o-mini", help="judge model (keep it fixed across runs you compare)")
+    parser.add_argument("--out", help="write the results as JSON to this path")
     args = parser.parse_args()
+
+    print(f"(Chat model: {settings.chat_model}, light model: {settings.light_model})\n")
 
     if args.variant:
         settings.prompt_variant_overrides[settings.playground_room_id] = args.variant
@@ -138,7 +169,7 @@ async def main():
         print("No cases matched.")
         return 1
 
-    judge = ChatOpenAI(model="gpt-4o-mini", api_key=settings.openai_api_key, temperature=0)
+    judge = ChatOpenAI(model=args.judge, api_key=settings.openai_api_key, temperature=0)
 
     print(f"Running {len(cases)} cases...\n")
     results = []
@@ -154,7 +185,15 @@ async def main():
         print()
 
     passed = sum(1 for r in results if r.passed)
-    print(f"\n=== Summary: {passed}/{len(results)} passed ===")
+    times = sorted(r.seconds for r in results if r.seconds)
+    median = times[len(times) // 2] if times else 0
+    print(f"\n=== Summary: {passed}/{len(results)} passed, median {median}s ({settings.chat_model}) ===")
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump({"model": settings.chat_model, "judge": args.judge, "passed": passed,
+                       "total": len(results), "median_seconds": median,
+                       "cases": [asdict(r) for r in results]}, f, ensure_ascii=False, indent=2)
+        print(f"saved {args.out}")
     return 0 if passed == len(results) else 1
 
 

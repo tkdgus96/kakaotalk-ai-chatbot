@@ -7,6 +7,11 @@ directly so behaviour is unchanged; other providers go through LangChain's
 `init_chat_model`, which needs the matching integration package installed
 (`langchain-anthropic`, `langchain-google-genai`, ...).
 
+`compat:<model>` talks to any OpenAI-compatible server at `OPENAI_COMPAT_BASE_URL`
+(OpenRouter, LM Studio, Ollama, vLLM), e.g. `compat:qwen/qwen3.6-35b-a3b`. It is
+how open-weight models are compared with the golden set and how a local server
+would be used.
+
 Nothing here enables a paid non-OpenAI provider by itself: the defaults stay
 on OpenAI and a second provider is only used if `CHAT_MODEL` /
 `LLM_FALLBACK_MODEL` explicitly name one.
@@ -22,6 +27,7 @@ from langchain_core.language_models import BaseChatModel
 from app.config import settings
 
 _OPENAI_ALIASES = {"openai", "oai"}
+_COMPAT_ALIASES = {"compat", "openai_compat", "local"}
 # OpenAI reasoning models. In /v1/chat/completions GPT-6 refuses function tools
 # together with reasoning, so these get settings.llm_reasoning_effort ("none").
 _REASONING_MODEL = re.compile(r"^(gpt-5|gpt-6|o\d)")
@@ -53,6 +59,14 @@ def make_chat_model(spec: str, **kwargs: Any) -> BaseChatModel:
             if kwargs["reasoning_effort"] != "none":
                 kwargs.pop("temperature", None)  # only accepted with reasoning off
         return ChatOpenAI(model=model, api_key=settings.openai_api_key, **kwargs)
+    if provider in _COMPAT_ALIASES:
+        from langchain_openai import ChatOpenAI
+
+        if not settings.openai_compat_base_url:
+            raise RuntimeError(f"'{spec}' needs OPENAI_COMPAT_BASE_URL (e.g. http://localhost:1234/v1)")
+        # Local servers accept any key; ChatOpenAI just needs a non-empty one.
+        return ChatOpenAI(model=model, base_url=settings.openai_compat_base_url,
+                          api_key=settings.openai_compat_api_key or "local", **kwargs)
     try:
         from langchain.chat_models import init_chat_model
     except ImportError as e:  # pragma: no cover - langchain is a hard dependency

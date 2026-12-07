@@ -84,8 +84,18 @@ def _bind(**kw):
     return with_fallback(primary, fb)
 
 
+# Explicit cache breakpoints exist only on OpenAI GPT-5.6 and later; gpt-4o and
+# gpt-4o-mini answer 400 "prompt_cache_breakpoint is not supported on this model".
+_BREAKPOINT_MODEL = re.compile(r"^(gpt-5\.([6-9]|\d\d)|gpt-([6-9]|\d\d))")
+
+
+def _supports_breakpoint(spec: str) -> bool:
+    provider, model = parse_model_spec(spec)
+    return provider in ("openai", "oai") and bool(_BREAKPOINT_MODEL.match(model))
+
+
 _ALL_OPENAI = all(
-    parse_model_spec(spec)[0] in ("openai", "azure_openai")
+    _supports_breakpoint(spec)
     for spec in (settings.chat_model, settings.light_model, settings.fallback_model) if spec
 )
 
@@ -98,7 +108,7 @@ def _cached_system(prompt: str) -> SystemMessage:
     the fixed prompt nothing was ever read back (2026-12-07: cached_tokens 0 on every
     chat call, while each call paid the 1.25x cache-write rate). With the breakpoint
     here, the tools and this prompt (~11.7k tokens) are read at the cached rate.
-    Other providers would reject the extra key, so they get plain text."""
+    Older OpenAI models and other providers reject the key, so they get plain text."""
     if not _ALL_OPENAI:
         return SystemMessage(content=prompt)
     return SystemMessage(content=[

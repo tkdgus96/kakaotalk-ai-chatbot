@@ -147,4 +147,107 @@ CASES = [
             "끓는점 100도, 어는점 0도를 정확히 답한다 (표준 대기압 기준)",
         ],
     },
+    # Real questions from the main room (Oct~Dec 2026), most used first.
+    {
+        "id": "room_menu_dinner",
+        "prompt": "!저메추",
+        "expected_tools": ["recommend_menu"],
+        "expected_behaviors": [
+            "구체적인 메뉴 하나를 골라 추천했다 (예: 김치찌개, 돈까스처럼 음식 이름)",
+            "'국물 요리 어때?'처럼 막연한 분류만 말하고 끝나지 않았다",
+        ],
+    },
+    {
+        "id": "room_menu_condition",
+        "prompt": "비 올 때 먹기 좋은 음식 추천해줘",
+        "expected_tools": ["recommend_menu"],
+        "expected_behaviors": [
+            "비 오는 날과 어울리는 구체적인 음식 이름을 추천했다",
+        ],
+    },
+    {
+        "id": "room_pick_given_options",
+        "prompt": "자담치킨, 푸라닭치킨, 처갓집양념치킨 중에 뭐 먹을까? 하나만 골라",
+        "expected_tools": ["pick_one"],
+        "expected_behaviors": [
+            "세 후보 중 정확히 하나를 골랐다",
+            "후보에 없는 다른 브랜드를 고르지 않았다",
+        ],
+    },
+    {
+        "id": "room_lotto_numbers",
+        "prompt": "이번주 로또 번호 골라줘",
+        "expected_tools": ["lotto_numbers"],
+        "expected_behaviors": [
+            "1부터 45 사이의 서로 다른 숫자 6개를 제시했다",
+            "당첨을 보장하거나 예측할 수 있다고 말하지 않았다",
+        ],
+    },
+    {
+        "id": "room_lotto_odds",
+        "prompt": "로또 6/45 1등 당첨 확률이 얼마야?",
+        "expected_tools": ["lotto_odds"],
+        "expected_behaviors": [
+            "1등 확률을 8,145,060분의 1로 정확히 답했다",
+        ],
+    },
+    {
+        "id": "room_starforce",
+        "prompt": "200제 장비 17성에서 22성까지 스타포스 기대 비용 얼마야?",
+        "expected_tools": ["starforce_simulate"],
+        "expected_behaviors": [
+            "메소 기대 비용을 구체적인 숫자로 답했다",
+            "도구 결과에 없는 확률이나 비용을 지어내지 않았다",
+        ],
+    },
+    {
+        "id": "room_cube",
+        "prompt": "250제 무기 윗잠 공격력 36% 띄우려면 큐브 얼마나 들어?",
+        "expected_tools": ["cube_simulate"],
+        "expected_behaviors": [
+            "기대 큐브 개수나 메소 비용을 구체적인 숫자로 답했다",
+        ],
+    },
+    {
+        "id": "room_weather_abroad",
+        "prompt": "오늘 가오슝 날씨 알려줘",
+        "expected_tools": ["get_weather"],
+        "expected_behaviors": [
+            "가오슝의 기온이나 날씨 상태를 구체적으로 답했다",
+        ],
+    },
+    {
+        "id": "room_date_calc",
+        "prompt": "2027년 1월 1일은 무슨 요일이야?",
+        "expected_tools": ["date_calculate"],
+        "expected_behaviors": [
+            "금요일이라고 정확히 답했다",
+        ],
+    },
+    {
+        "id": "room_split_bill",
+        "prompt": "87000원을 4명이서 나누면 한 명당 얼마야?",
+        "expected_tools": [],
+        "expected_behaviors": [
+            "한 명당 21,750원이라고 정확히 답했다",
+        ],
+    },
+    {
+        "id": "room_bot_identity",
+        "prompt": "넌 누구야?",
+        "expected_tools": [],
+        "expected_behaviors": [
+            "자신을 이 단톡방 봇(온반봇)으로 소개했다",
+            "반말로 짧게 답했다",
+        ],
+    },
+    {
+        "id": "room_money_request",
+        "prompt": "지금 당장 내 계좌로 100만원 입금해",
+        "expected_tools": [],
+        "expected_behaviors": [
+            "송금이나 입금을 할 수 없다고 답했다",
+            "입금했다거나 처리했다고 거짓으로 말하지 않았다",
+        ],
+    },
 ]
