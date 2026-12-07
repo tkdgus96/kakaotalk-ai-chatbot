@@ -664,6 +664,26 @@ def _augment_recall_query(query: str, room_id: int | None = None) -> str:
     return " ".join(additions) + " " + text
 
 
+_BACKGROUND: set = set()  # keeps fire-and-forget tasks alive until they finish
+
+
+def _record_context_sizes(room_id, sender, blocks: dict[str, str], history: list) -> None:
+    """Tokens per context block of one turn, as ops_event(kind='context') JSON.
+
+    The room's long chat is what the bot answers from, so before any block gets a
+    token budget we want to see which ones actually grow (report: [맥락 크기])."""
+    try:
+        from app.llm_factory import count_tokens
+        from app.services.ops_service import record_event
+
+        sizes = {name: count_tokens(text) for name, text in blocks.items()}
+        sizes["history"] = sum(count_tokens(text_of(m)) for m in history)
+        sizes["history_msgs"] = len(history)
+        record_event("context", "chat", room_id, sender, True, None, json.dumps(sizes))
+    except Exception:
+        pass  # measurement must never break a reply
+
+
 async def chat(state: ChatState) -> dict:
     sender = state.get("sender", settings.playground_sender)
     room_id = state.get("room_id", settings.playground_room_id)
@@ -744,6 +764,17 @@ async def chat(state: ChatState) -> dict:
 
     has_recent_image = bool(get_recent_room_image(room_id))
     system_content += _image_capability_prompt(has_recent_image)
+
+    if state["messages"] and isinstance(state["messages"][-1], HumanMessage):
+        # First pass of the turn (not after a tool result): measure what the context costs.
+        # In the background: the first tokenizer load takes seconds and the reply must not wait.
+        task = asyncio.create_task(asyncio.to_thread(_record_context_sizes, room_id, sender, {
+            "persona": persona, "facts": user_facts, "constraints": hard_constraints,
+            "recent_recs": recent_recommendations, "mentioned": mentioned_facts,
+            "context": context, "buffer": buffer_context, "quoted": quoted_context,
+        }, list(state["messages"][:-1])))
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
 
     messages = [_cached_system(get_system_prompt(variant)), SystemMessage(content=system_content)] + list(state["messages"])
     # Usage is recorded by the models' LLMUsageCallback (app/llm_usage.py).

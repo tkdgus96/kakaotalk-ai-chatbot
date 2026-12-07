@@ -144,6 +144,15 @@ def build_report(days: int = 1, detailed: bool = False, admin_spend: tuple | Non
             lines.append(f"- {row['name']} {row['calls']}회 (평균 {_fmt_ms(row['avg_ms'])}{fail_txt})")
         lines.append("")
 
+    # Context size per turn (tokens), to decide whether any block needs a budget.
+    ctx = ops_service.context_stats(days)
+    if ctx["blocks"]:
+        ranked = sorted(ctx["blocks"].items(), key=lambda kv: -kv[1][1])
+        lines.append(f"[맥락 크기] 질문 {ctx['turns']}건, 토큰 중앙값 / 90% / 최대")
+        for name, (p50, p90, mx) in ranked[: (len(ranked) if detailed else 3)]:
+            lines.append(f"- {ops_service.CONTEXT_LABELS.get(name, name)} {p50:,} / {p90:,} / {mx:,}")
+        lines.append("")
+
     # Images
     img_total, per_sender = _image_stats(days)
     if img_total:

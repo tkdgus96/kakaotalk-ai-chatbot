@@ -20,6 +20,7 @@ on OpenAI and a second provider is only used if `CHAT_MODEL` /
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -72,6 +73,27 @@ def compat_prefix() -> str:
     """Usage-record prefix for compat models: `local:` (no charge) on a LAN/localhost
     server, `compat:` for hosted ones such as OpenRouter."""
     return "local:" if _LOCAL_HOST.match(settings.openai_compat_base_url or "") else "compat:"
+
+
+@lru_cache(maxsize=1)
+def _encoder():
+    try:
+        import tiktoken
+
+        return tiktoken.get_encoding("o200k_base")
+    except Exception:
+        return None
+
+
+def count_tokens(text: str) -> int:
+    """Token count with the GPT-4o/GPT-6 tokenizer. Without tiktoken (or its BPE file),
+    roughly one token per Korean character, a little less for mixed text."""
+    if not text:
+        return 0
+    enc = _encoder()
+    if enc is not None:
+        return len(enc.encode(text, disallowed_special=()))
+    return int(len(text) * 0.8)
 
 
 def text_of(message_or_content: Any) -> str:

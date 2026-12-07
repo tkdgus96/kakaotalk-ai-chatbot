@@ -175,6 +175,42 @@ def tool_stats(days: float) -> list[dict]:
         return []
 
 
+CONTEXT_LABELS = {
+    "history": "대화 기록", "context": "이전 대화 검색", "buffer": "최근 채팅",
+    "quoted": "답장 대상", "facts": "사용자 사실", "constraints": "제약",
+    "mentioned": "언급된 멤버", "recent_recs": "최근 추천", "persona": "방 분위기",
+}
+
+
+def context_stats(days: float) -> dict:
+    """Per context block: median, p90 and max tokens over the turns in `days`
+    (from _record_context_sizes in app/graph.py). {"turns": n, "blocks": {name: (p50, p90, max)}}."""
+    import json
+
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT detail FROM ops_event WHERE kind='context' AND created_at >= ?", (_cutoff(days),)
+            ).fetchall()
+    except Exception as e:
+        logger.warning("context_stats failed: %s", e)
+        return {"turns": 0, "blocks": {}}
+    values: dict[str, list[int]] = {}
+    for r in rows:
+        try:
+            sizes = json.loads(r["detail"] or "{}")
+        except ValueError:
+            continue
+        for name in CONTEXT_LABELS:
+            values.setdefault(name, []).append(int(sizes.get(name) or 0))
+    blocks = {}
+    for name, vals in values.items():
+        vals.sort()
+        if vals and vals[-1]:
+            blocks[name] = (_percentile(vals, 0.5), _percentile(vals, 0.9), vals[-1])
+    return {"turns": len(rows), "blocks": blocks}
+
+
 def event_count(kind: str, days: float, name: str | None = None) -> int:
     try:
         with get_conn() as conn:
