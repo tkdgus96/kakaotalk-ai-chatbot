@@ -1,6 +1,7 @@
 from langchain_core.tools import tool
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.llm_factory import text_of
 from app.dependencies import llm
 from app.tools.research import research_web
 from app.tools.stock import get_stock_quote
@@ -62,4 +63,4 @@ async def summarize_korean_stock_market(query: str = "오늘 한국 주식시장
             ),
         ]
     )
-    return str(response.content)
+    return text_of(response)

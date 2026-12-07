@@ -76,7 +76,7 @@ class CompatProviderTests(unittest.TestCase):
 
 class BreakpointModelTests(unittest.TestCase):
     def test_only_gpt56_and_later_openai_models(self):
-        ok = graph._supports_breakpoint
+        from app.llm_factory import supports_cache_breakpoint as ok
         self.assertTrue(ok("gpt-6.1-terra"))
         self.assertTrue(ok("gpt-6-luna"))
         self.assertTrue(ok("gpt-5.6-luna"))

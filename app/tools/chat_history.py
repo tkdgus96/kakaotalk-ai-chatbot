@@ -4,6 +4,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
+from app.llm_factory import text_of
 from app.boss.utils.week import now_kst
 from app.chat_log import get_chat_log_between, search_chat_log
 from app.config import settings
@@ -71,7 +72,7 @@ async def summarize_chat_history(period: str, config: RunnableConfig) -> str:
             HumanMessage(content=f"대상: {label} ({date_text})\n\n[원문 로그]\n{joined}"),
         ]
     )
-    return str(response.content)
+    return text_of(response)
 
 
 async def _summarize_long_rows(label: str, date_text: str, rows: list[str]) -> str:
@@ -111,7 +112,7 @@ async def _summarize_long_rows(label: str, date_text: str, rows: list[str]) -> s
             ),
         ]
     )
-    return str(response.content)
+    return text_of(response)
 
 
 @tool

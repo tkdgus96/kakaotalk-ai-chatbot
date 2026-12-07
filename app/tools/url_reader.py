@@ -3,6 +3,7 @@ import re
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
+from app.llm_factory import text_of
 from app.config import settings
 from app.dependencies import llm
 from app.services.crawl_service import CrawlService
@@ -45,4 +46,4 @@ async def summarize_url(url: str) -> str:
             HumanMessage(content=f"URL: {doc.url}\n제목: {doc.title or ''}\n\n{doc.markdown[:12000]}"),
         ]
     )
-    return str(response.content)
+    return text_of(response)

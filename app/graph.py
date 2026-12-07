@@ -22,7 +22,7 @@ from app.chat_log import (
 )
 from app.config import settings
 from app.dependencies import fact_extractor_llm, fallback_llm, light_llm, llm, user_profile_store, vectorstore
-from app.llm_factory import model_name, parse_model_spec, with_fallback
+from app.llm_factory import supports_cache_breakpoint, text_of, with_fallback
 from app.memory_policy import validate_memory_fact
 from app.persona import ensure_persona
 from app.recommendation import (
@@ -73,7 +73,6 @@ JSON으로만 답해. 다른 텍스트 금지.
 추출할 사실이 없으면 {{"facts": []}}.
 """
 
-CHAT_MODEL_NAME = model_name(settings.chat_model)
 
 
 def _bind(**kw):
@@ -84,18 +83,8 @@ def _bind(**kw):
     return with_fallback(primary, fb)
 
 
-# Explicit cache breakpoints exist only on OpenAI GPT-5.6 and later; gpt-4o and
-# gpt-4o-mini answer 400 "prompt_cache_breakpoint is not supported on this model".
-_BREAKPOINT_MODEL = re.compile(r"^(gpt-5\.([6-9]|\d\d)|gpt-([6-9]|\d\d))")
-
-
-def _supports_breakpoint(spec: str) -> bool:
-    provider, model = parse_model_spec(spec)
-    return provider in ("openai", "oai") and bool(_BREAKPOINT_MODEL.match(model))
-
-
 _ALL_OPENAI = all(
-    _supports_breakpoint(spec)
+    supports_cache_breakpoint(spec)
     for spec in (settings.chat_model, settings.light_model, settings.fallback_model) if spec
 )
 
@@ -165,7 +154,7 @@ def _resolve(config):
 def _last_human_text(messages: list) -> str:
     for m in reversed(messages):
         if isinstance(m, HumanMessage):
-            return m.content if isinstance(m.content, str) else str(m.content)
+            return text_of(m)
     last = messages[-1]
     return last.content if hasattr(last, "content") else str(last)
 
@@ -757,17 +746,16 @@ async def chat(state: ChatState) -> dict:
     system_content += _image_capability_prompt(has_recent_image)
 
     messages = [_cached_system(get_system_prompt(variant)), SystemMessage(content=system_content)] + list(state["messages"])
+    # Usage is recorded by the models' LLMUsageCallback (app/llm_usage.py).
+    usage = {"metadata": {"usage_kind": "chat", "usage_room": room_id, "usage_sender": sender}}
     if _should_answer_from_retrieved_context(query, context):
-        response = await llm_plain.ainvoke(messages)
-        used_model = CHAT_MODEL_NAME
+        response = await llm_plain.ainvoke(messages, config=usage)
     elif settings.enable_model_routing and not _needs_full_model(query) and not has_recent_image:
-        response = await light_llm_with_tools.ainvoke(messages)
-        used_model = settings.light_model
+        response = await light_llm_with_tools.ainvoke(messages, config=usage)
     else:
         # Image requests (and any message with a recent image to reason about)
         # stay on the full model so tool-calling is reliable.
-        response = await llm_with_tools.ainvoke(messages)
-        used_model = CHAT_MODEL_NAME
+        response = await llm_with_tools.ainvoke(messages, config=usage)
 
     # Reliability backstop for the LLM's own capability-refusal: if it answered
     # in text with "I can't generate images" instead of calling the tool, force
@@ -777,10 +765,9 @@ async def chat(state: ChatState) -> dict:
     if (
         not getattr(response, "tool_calls", None)
         and not _already_forced(state)
-        and _is_image_capability_refusal(response.content)
+        and _is_image_capability_refusal(text_of(response))
     ):
-        forced = await llm_force_image.ainvoke(messages)
-        record_message_usage_safe(forced, "chat", CHAT_MODEL_NAME, room_id, sender)
+        forced = await llm_force_image.ainvoke(messages, config=usage)
         return {"messages": [forced], "_forced_tool": True}
 
     # A notification request answered in text ("알려줄게!") registers nothing:
@@ -795,8 +782,7 @@ async def chat(state: ChatState) -> dict:
             "반드시 알맞은 도구를 호출해서 등록해: 일회성 시각은 create_reminder, 주가 조건은 create_price_alert, "
             "비/눈 예보는 create_rain_alert, 매일·매주 반복은 schedule_recurring_reminder."
         )
-        forced = await llm_with_tools_required.ainvoke(messages + [nudge])
-        record_message_usage_safe(forced, "chat", CHAT_MODEL_NAME, room_id, sender)
+        forced = await llm_with_tools_required.ainvoke(messages + [nudge], config=usage)
         return {"messages": [forced], "_forced_tool": True}
 
     # Anti-hallucination: if the question needs fresh/computed facts but the
@@ -810,8 +796,7 @@ async def chat(state: ChatState) -> dict:
             content="이 질문은 최신 정보나 정확한 계산이 필요해. 추측하지 말고 반드시 적절한 "
             "도구(web_search/get_stock_quote/get_weather/calculate 등)를 호출해서 확인한 뒤 답해."
         )
-        forced = await llm_with_tools_required.ainvoke(messages + [nudge])
-        record_message_usage_safe(forced, "chat", CHAT_MODEL_NAME, room_id, sender)
+        forced = await llm_with_tools_required.ainvoke(messages + [nudge], config=usage)
         return {"messages": [forced], "_forced_tool": True}
 
     # Menu asks ("!저메추", "!ㅁㅁㅈ") answered without recommend_menu repeat the
@@ -825,23 +810,12 @@ async def chat(state: ChatState) -> dict:
             content="메뉴 추천 요청이야. 기억이나 이전 대화로 답하지 말고 recommend_menu를 호출해서 "
             "끼니·날씨·최근 추천을 확인한 뒤 하나를 골라. 사용자가 후보를 직접 줬으면 pick_one."
         )
-        forced = await llm_with_tools_required.ainvoke(messages + [nudge])
-        record_message_usage_safe(forced, "chat", CHAT_MODEL_NAME, room_id, sender)
+        forced = await llm_with_tools_required.ainvoke(messages + [nudge], config=usage)
         return {"messages": [forced], "_forced_tool": True}
 
-    record_message_usage_safe(response, "chat", used_model, room_id, sender)
-    if not getattr(response, "tool_calls", None) and isinstance(response.content, str):
-        response.content = _normalize_chat_output(response.content)
+    if not getattr(response, "tool_calls", None):
+        response.content = _normalize_chat_output(text_of(response))
     return {"messages": [response]}
-
-
-def record_message_usage_safe(response, kind, model, room_id, sender):
-    try:
-        from app.services.usage_service import record_message_usage
-
-        record_message_usage(response, kind, model, room_id, sender)
-    except Exception:
-        pass
 
 
 def _already_forced(state) -> bool:
@@ -1091,7 +1065,7 @@ async def store(state: ChatState) -> dict:
         from app.services.memory_service import is_opted_out
 
         if not await asyncio.to_thread(is_opted_out, room_id, sender, user_id):
-            content = last_human.content if isinstance(last_human.content, str) else str(last_human.content)
+            content = text_of(last_human)
             await _extract_and_store_user_facts(content, room_id, sender, now, user_id)
             if _is_recommendation_request(content):
                 await _store_recommended_items(state, room_id, sender, user_id, now)
@@ -1110,7 +1084,7 @@ async def _store_recommended_items(
     last = messages[-1]
     if not isinstance(last, AIMessage):
         return
-    reply_text = last.content if isinstance(last.content, str) else str(last.content)
+    reply_text = text_of(last)
     items = parse_recommended_items(reply_text)
     if not items:
         # Menu replies are usually prose ("오늘 저녁은 부대찌개 어때?"), not a
@@ -1145,7 +1119,7 @@ async def _extract_and_store_user_facts(
                 )
             ]
         )
-        raw = response.content if isinstance(response.content, str) else str(response.content)
+        raw = text_of(response)
         raw = raw.strip().lstrip("`").lstrip("json").strip()
         data = json.loads(raw)
         facts = data.get("facts", [])

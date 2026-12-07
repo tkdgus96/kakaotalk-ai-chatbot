@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import httpx
 from langchain_core.messages import HumanMessage
 
+from app.llm_factory import text_of
 from app.config import settings
 from app.dependencies import light_llm, logger
 
@@ -120,12 +121,9 @@ async def _pick_candidate(query: str, thumbs: list[str]) -> int:
     for b64 in thumbs:
         content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
     try:
-        resp = await light_llm.ainvoke([HumanMessage(content=content)])
-        from app.llm_factory import model_name
-        from app.services.usage_service import record_message_usage
-
-        record_message_usage(resp, "vision", model_name(settings.light_model))
-        text = resp.content if isinstance(resp.content, str) else str(resp.content)
+        resp = await light_llm.ainvoke([HumanMessage(content=content)],
+                                       config={"metadata": {"usage_kind": "vision"}})
+        text = text_of(resp)
         m = re.search(r"\{.*?\}", text, re.S)
         idx = int(json.loads(m.group(0)).get("index", -1)) if m else -1
         return idx if 0 <= idx < len(thumbs) else -1

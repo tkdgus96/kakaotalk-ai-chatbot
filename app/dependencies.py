@@ -37,9 +37,9 @@ user_profile_store = Chroma(
 )
 
 # Cheap model for clearly-casual turns (see _needs_full_model in app/graph.py).
-light_llm = make_chat_model(settings.light_model, temperature=0.7, max_tokens=1000)
+light_llm = make_chat_model(settings.light_model, role="light", temperature=0.7, max_tokens=1000)
 
-fact_extractor_llm = make_chat_model(settings.fact_model, temperature=0)
+fact_extractor_llm = make_chat_model(settings.fact_model, role="fact", temperature=0)
 
 boss_repo = BossRepository()
 boss_service = BossService(boss_repo)

@@ -19,6 +19,7 @@ import json
 import re
 from datetime import datetime, timedelta
 
+from app.llm_factory import text_of
 from app.boss.utils.week import now_kst
 from app.config import settings
 from app.dependencies import boss_repo, logger
@@ -125,14 +126,9 @@ async def summarize_update(item: dict) -> str | None:
         text = _patch_text(detail.get("contents") or "")
         if len(text) < 200:
             return None
-        resp = await fact_extractor_llm.ainvoke([SystemMessage(content=_PATCH_SYS), HumanMessage(content=text)])
-        try:
-            from app.services.usage_service import record_message_usage
-
-            record_message_usage(resp, "maple_patch", settings.light_model, 0)
-        except Exception:
-            pass
-        out = resp.content if isinstance(resp.content, str) else str(resp.content)
+        resp = await fact_extractor_llm.ainvoke([SystemMessage(content=_PATCH_SYS), HumanMessage(content=text)],
+                                                config={"metadata": {"usage_kind": "maple_patch", "usage_room": 0}})
+        out = text_of(resp)
         lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith(("-", "•"))]
         return "\n".join(lines[:6]) or None
     except Exception as e:

@@ -21,9 +21,9 @@ from pathlib import Path
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.llm_factory import text_of
 from app.boss.db import get_conn
 from app.boss.utils.week import now_kst
-from app.config import settings
 from app.dependencies import fact_extractor_llm, logger
 from app.services.room_features import is_enabled, post_to_room, rooms_with, set_feature
 
@@ -124,14 +124,9 @@ def _parse_note(text: str) -> dict:
 
 async def write_note(commits: list[dict]) -> dict:
     log = "\n\n".join(f"- {c['subject']}\n{c['body']}".strip() for c in commits)
-    resp = await fact_extractor_llm.ainvoke([SystemMessage(content=_SYS), HumanMessage(content=log[:12000])])
-    try:
-        from app.services.usage_service import record_message_usage
-
-        record_message_usage(resp, "patch_note", settings.light_model, 0)
-    except Exception:
-        pass
-    return _parse_note(resp.content if isinstance(resp.content, str) else str(resp.content))
+    resp = await fact_extractor_llm.ainvoke([SystemMessage(content=_SYS), HumanMessage(content=log[:12000])],
+                                            config={"metadata": {"usage_kind": "patch_note", "usage_room": 0}})
+    return _parse_note(text_of(resp))
 
 
 def format_message(note: dict) -> str:

@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 
 from langchain_core.messages import HumanMessage
 
+from app.llm_factory import text_of
 from app.boss.db import get_conn
 from app.chat_log import get_recent_chat_log
 from app.dependencies import fact_extractor_llm
@@ -133,7 +134,7 @@ async def ensure_room_topics(room_id: int) -> dict[str, list[str]]:
         response = await fact_extractor_llm.ainvoke(
             [HumanMessage(content=TOPICS_PROMPT.format(conversation="\n".join(messages)))]
         )
-        raw = response.content if isinstance(response.content, str) else str(response.content)
+        raw = text_of(response)
         raw = raw.strip().lstrip("`").lstrip("json").strip()
         expansions = _parse_expansions(raw)
     except Exception:

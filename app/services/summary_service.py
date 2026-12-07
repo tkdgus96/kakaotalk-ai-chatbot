@@ -12,9 +12,9 @@ from datetime import datetime, timedelta
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.llm_factory import text_of
 from app.boss.utils.week import now_kst
 from app.chat_log import get_chat_log_between, last_message_at
-from app.config import settings
 from app.dependencies import fact_extractor_llm, logger
 from app.user_identity import get_aliases
 
@@ -115,12 +115,10 @@ async def handle_summary_command(
     convo = "\n".join(lines)
     try:
         resp = await fact_extractor_llm.ainvoke(
-            [SystemMessage(content=_SYS), HumanMessage(content=f"[{label} 대화 로그]\n{convo}")]
+            [SystemMessage(content=_SYS), HumanMessage(content=f"[{label} 대화 로그]\n{convo}")],
+            config={"metadata": {"usage_kind": "summary", "usage_room": room_id}},
         )
-        from app.services.usage_service import record_message_usage
-
-        record_message_usage(resp, "summary", settings.light_model, room_id)
-        text = resp.content if isinstance(resp.content, str) else str(resp.content)
+        text = text_of(resp)
         return f"[{label} 대화 요약]\n{text.strip()}"
     except Exception as e:
         logger.warning("summary llm failed: %s", e)

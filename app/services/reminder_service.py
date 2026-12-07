@@ -8,6 +8,7 @@ e.g. `!매일 00:00 홍길동 금주 {N}일차`.
 
 import re
 
+from app.llm_factory import text_of
 from app.boss.services.scheduler import render_recurring_message
 from app.boss.utils.week import now_kst
 from app.dependencies import boss_repo
@@ -28,7 +29,7 @@ async def generate_briefing(room_id: int, query: str) -> str:
     )
     for m in reversed(result["messages"]):
         if isinstance(m, AIMessage) and m.content and not getattr(m, "tool_calls", None):
-            return m.content if isinstance(m.content, str) else str(m.content)
+            return text_of(m)
     return ""
 
 USAGE = (

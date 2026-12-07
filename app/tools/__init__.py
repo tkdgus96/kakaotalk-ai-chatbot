@@ -1,4 +1,3 @@
-from app.dependencies import llm
 from app.tools.calculator import calculate
 from app.tools.chat_history import chat_stats, search_chat_history, summarize_chat_history
 from app.tools.currency import convert_currency
@@ -97,7 +96,6 @@ tools = [
     split_bill,
     start_deep_research,
 ]
-llm_with_tools = llm.bind_tools(tools)
 
 __all__ = [
     "get_maple_meso_price",
@@ -154,5 +152,4 @@ __all__ = [
     "split_bill",
     "start_deep_research",
     "tools",
-    "llm_with_tools",
 ]

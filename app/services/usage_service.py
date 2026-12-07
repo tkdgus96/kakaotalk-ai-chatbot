@@ -33,6 +33,11 @@ PRICING = {
     "gpt-6.1-sol": (2.00, 10.00),
     "gpt-6.2-sol": (2.00, 10.00),
     "o4-mini": (1.10, 4.40),
+    # Open-weight models on OpenRouter (compat:, checked 2026-12-07). The same
+    # models on a local server are recorded as local: and cost nothing.
+    "qwen/qwen3.6-35b-a3b": (0.117, 0.878),
+    "google/gemma-4-26b-a4b-it": (0.09, 0.30),
+    "openai/gpt-oss-20b": (0.03, 0.13),
     # Non-OpenAI (only billed if explicitly configured via CHAT_MODEL/LLM_FALLBACK_MODEL).
     "claude-sonnet-4-5": (3.00, 15.00),
     "claude-haiku-4-5": (1.00, 5.00),
@@ -88,19 +93,24 @@ def _price_key(model: str) -> str:
 
 # GPT-5.6 and later bill prompt tokens written to the cache (default 30m lifetime)
 # at 1.25x the input rate (OpenAI prompt caching guide, checked 2026-12-07).
+# Which models: llm_factory.bills_cache_writes.
 CACHE_WRITE_MULT = 1.25
-_CACHE_WRITE_PREFIXES = ("gpt-5.6", "gpt-6")
 
 
 def _token_cost(model: str, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0,
                 cache_write_tokens: int = 0) -> float:
-    """prompt_tokens includes cached and cache-write tokens, as OpenAI reports it."""
+    """prompt_tokens includes cached and cache-write tokens, as OpenAI reports it.
+    `local:` models (an OpenAI-compatible server on the LAN) cost nothing."""
+    from app.llm_factory import bills_cache_writes
+
+    if (model or "").startswith("local:"):
+        return 0.0
     key = _price_key(model)
     rate_in, rate_out = PRICING.get(key, _DEFAULT_TOKEN_RATE)
     cached = min(max(cached_tokens, 0), prompt_tokens)
     written = min(max(cache_write_tokens, 0), prompt_tokens - cached)
     rate_cached = CACHED_PRICING.get(key, rate_in)
-    rate_write = rate_in * CACHE_WRITE_MULT if key.startswith(_CACHE_WRITE_PREFIXES) else rate_in
+    rate_write = rate_in * CACHE_WRITE_MULT if bills_cache_writes(key) else rate_in
     return ((prompt_tokens - cached - written) * rate_in + cached * rate_cached + written * rate_write
             + completion_tokens * rate_out) / 1_000_000
 
@@ -145,6 +155,10 @@ _REQUESTER: ContextVar[tuple[int | None, str | None]] = ContextVar("usage_reques
 
 def set_requester(room_id: int | None, sender: str | None) -> None:
     _REQUESTER.set((room_id, sender))
+
+
+def current_requester() -> tuple[int | None, str | None]:
+    return _REQUESTER.get()
 
 
 def record_image_usage(

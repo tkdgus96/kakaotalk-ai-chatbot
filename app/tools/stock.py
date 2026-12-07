@@ -7,6 +7,7 @@ import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
+from app.llm_factory import text_of
 from app.config import settings
 from app.dependencies import llm, logger
 from app.tools.search import _tavily
@@ -139,7 +140,7 @@ async def _resolve_symbols_with_llm(raw_query: str) -> list[str]:
     ]
     try:
         response = await llm.ainvoke(prompt)
-        return _extract_tickers(str(response.content).strip())
+        return _extract_tickers(text_of(response).strip())
     except Exception:
         return []
 

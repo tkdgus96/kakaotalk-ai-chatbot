@@ -1,6 +1,7 @@
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
 
+from app.llm_factory import text_of
 from app.config import settings
 from app.dependencies import llm
 from app.services.crawl_service import CrawlService
@@ -54,7 +55,7 @@ async def research_web(query: str, max_sources: int = 3) -> str:
             HumanMessage(content=f"질문: {query}\n\n" + "\n\n---\n\n".join(blocks)),
         ]
     )
-    return str(response.content)
+    return text_of(response)
 
 
 @tool

@@ -7,6 +7,7 @@ from langchain_community.chat_message_histories import SQLChatMessageHistory
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from app.llm_factory import text_of
 from app.boss.services.command_parser import parse_command
 from app.boss.utils.week import KST, now_kst
 from app.chat_log import add_chat_log
@@ -371,7 +372,7 @@ async def handle_chat(data: KakaoMsg):
     answer = ""
     for m in reversed(result["messages"]):
         if isinstance(m, AIMessage) and m.content and not getattr(m, "tool_calls", None):
-            answer = m.content if isinstance(m.content, str) else str(m.content)
+            answer = text_of(m)
             break
     answer = kakao_plain_text(answer)
     await asyncio.to_thread(

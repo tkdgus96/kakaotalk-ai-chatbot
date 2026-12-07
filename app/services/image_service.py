@@ -21,6 +21,7 @@ import httpx
 from langchain_core.messages import HumanMessage
 from openai import AsyncOpenAI
 
+from app.llm_factory import text_of
 from app.config import settings
 from app.dependencies import light_llm, llm, logger
 
@@ -119,14 +120,10 @@ async def describe_image(url: str, question: str) -> str | None:
                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
                     ]
                 )
-            ]
+            ],
+            config={"metadata": {"usage_kind": "vision"}},
         )
-        from app.services.usage_service import record_message_usage
-
-        from app.llm_factory import model_name
-
-        record_message_usage(resp, "vision", model_name(settings.chat_model))
-        return resp.content if isinstance(resp.content, str) else str(resp.content)
+        return text_of(resp)
     except Exception as e:
         logger.warning("vision describe failed: %s", e)
         return None
@@ -339,7 +336,7 @@ async def _english_image_prompt(prompt: str) -> str:
         return prompt
     try:
         res = await light_llm.ainvoke([HumanMessage(content=_TRANSLATE_PROMPT + prompt)])
-        text = res.content if isinstance(res.content, str) else ""
+        text = text_of(res)
         text = text.strip().strip('"')
         if text and not _HANGUL_RE.search(text):
             logger.info("image prompt translated: %r -> %r", prompt, text)

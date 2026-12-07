@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from langchain_core.messages import HumanMessage
 
+from app.llm_factory import text_of
 from app.boss.db import get_conn
 from app.dependencies import fact_extractor_llm, vectorstore
 
@@ -88,7 +89,7 @@ async def _compute_persona(room_id: int) -> tuple[str, int] | None:
         response = await fact_extractor_llm.ainvoke(
             [HumanMessage(content=PERSONA_PROMPT.format(conversation=conversation))]
         )
-        text = response.content if isinstance(response.content, str) else str(response.content)
+        text = text_of(response)
         return text.strip(), len(sample)
     except Exception:
         return None

@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.llm_factory import text_of
 from app.boss.utils.week import KST, now_kst
 from app.dependencies import boss_repo, light_llm, logger
 from app.services.room_features import PLAN_DETECT, is_enabled
@@ -131,7 +132,7 @@ async def maybe_suggest(room_id: int, sender: str, text: str) -> str | None:
     except Exception as e:
         logger.warning("plan detect failed: %s", e)
         return None
-    plan = parse_plan(resp.content if isinstance(resp.content, str) else str(resp.content), now)
+    plan = parse_plan(text_of(resp), now)
     if not plan:
         return None
     dedup = f"plan:dedup:{room_id}:{plan['when']:%Y%m%d%H%M}"

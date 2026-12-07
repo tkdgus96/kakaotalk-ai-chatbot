@@ -8,6 +8,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
+from app.llm_factory import text_of
 from app.boss.utils.week import now_kst
 from app.config import settings
 from app.dependencies import light_llm, llm, logger
@@ -42,7 +43,7 @@ async def run_research(topic: str) -> str:
     from app.tools.research import research_web
 
     plan = await light_llm.ainvoke([SystemMessage(content=_PLAN), HumanMessage(content=topic)])
-    queries = parse_queries(plan.content if isinstance(plan.content, str) else str(plan.content), topic)
+    queries = parse_queries(text_of(plan), topic)
     notes = []
     for q in queries:
         try:

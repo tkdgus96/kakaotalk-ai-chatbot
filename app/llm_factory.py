@@ -49,8 +49,59 @@ def model_name(spec: str) -> str:
     return parse_model_spec(spec)[1]
 
 
-def make_chat_model(spec: str, **kwargs: Any) -> BaseChatModel:
+# --- What a model supports. Keep every model-family rule here, not at call sites.
+
+# Explicit prompt-cache breakpoints exist only on OpenAI GPT-5.6 and later; gpt-4o
+# and gpt-4o-mini answer 400 "prompt_cache_breakpoint is not supported on this model".
+# The same models bill prompt tokens written to the cache at 1.25x.
+_CACHE_GEN_MODEL = re.compile(r"^(gpt-5\.([6-9]|\d\d)|gpt-([6-9]|\d\d))")
+_LOCAL_HOST = re.compile(r"^https?://(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|[^/:]+\.local\b|100\.)")
+
+
+def supports_cache_breakpoint(spec: str) -> bool:
     provider, model = parse_model_spec(spec)
+    return provider in _OPENAI_ALIASES and bool(_CACHE_GEN_MODEL.match(model))
+
+
+def bills_cache_writes(model: str) -> bool:
+    """`model` as recorded in llm_usage (bare OpenAI name, or compat:/local: prefixed)."""
+    return bool(_CACHE_GEN_MODEL.match(model or ""))
+
+
+def compat_prefix() -> str:
+    """Usage-record prefix for compat models: `local:` (no charge) on a LAN/localhost
+    server, `compat:` for hosted ones such as OpenRouter."""
+    return "local:" if _LOCAL_HOST.match(settings.openai_compat_base_url or "") else "compat:"
+
+
+def text_of(message_or_content: Any) -> str:
+    """Reply text of a model message. OpenAI returns a string; Anthropic, Gemini and
+    the Responses API may return a list of content blocks, and `str()` on that list
+    would send "[{'type': 'text', ...}]" to the chat room."""
+    content = getattr(message_or_content, "content", message_or_content)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") in ("text", "output_text"):
+                parts.append(str(block.get("text") or ""))
+        return "".join(parts)
+    return "" if content is None else str(content)
+
+
+def make_chat_model(spec: str, role: str = "chat", **kwargs: Any) -> BaseChatModel:
+    """`role` labels usage records (chat/light/fact) when the call sets no usage_kind."""
+    from app.llm_usage import LLMUsageCallback
+
+    provider, model = parse_model_spec(spec)
+    kwargs.setdefault("metadata", {})["usage_role"] = role
+    if provider in _OPENAI_ALIASES | _COMPAT_ALIASES:
+        # A stuck server must not hold a chat turn forever (default: no timeout).
+        kwargs.setdefault("timeout", settings.llm_timeout_seconds)
+        kwargs.setdefault("max_retries", 2)
     if provider in _OPENAI_ALIASES:
         from langchain_openai import ChatOpenAI
 
@@ -58,15 +109,19 @@ def make_chat_model(spec: str, **kwargs: Any) -> BaseChatModel:
             kwargs.setdefault("reasoning_effort", settings.llm_reasoning_effort)
             if kwargs["reasoning_effort"] != "none":
                 kwargs.pop("temperature", None)  # only accepted with reasoning off
+        kwargs.setdefault("callbacks", [LLMUsageCallback(model)])
         return ChatOpenAI(model=model, api_key=settings.openai_api_key, **kwargs)
     if provider in _COMPAT_ALIASES:
         from langchain_openai import ChatOpenAI
 
         if not settings.openai_compat_base_url:
             raise RuntimeError(f"'{spec}' needs OPENAI_COMPAT_BASE_URL (e.g. http://localhost:1234/v1)")
+        prefix = compat_prefix()
+        kwargs.setdefault("callbacks", [LLMUsageCallback(prefix + model, prefix=prefix)])
         # Local servers accept any key; ChatOpenAI just needs a non-empty one.
         return ChatOpenAI(model=model, base_url=settings.openai_compat_base_url,
                           api_key=settings.openai_compat_api_key or "local", **kwargs)
+    kwargs.setdefault("callbacks", [LLMUsageCallback(model)])
     try:
         from langchain.chat_models import init_chat_model
     except ImportError as e:  # pragma: no cover - langchain is a hard dependency
