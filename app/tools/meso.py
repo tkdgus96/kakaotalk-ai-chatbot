@@ -9,10 +9,12 @@ Resilience: in-memory cache with a 30-minute fresh TTL. If a refresh fails
 and a cached snapshot is still within 6 hours, we return it with `stale=true`
 so the LLM can disclose the staleness. Past that, an explicit failure JSON.
 
-Every fetch is also stored in `meso_price` (app/services/meso_chart.py); the
-feature watcher calls `refresh()` every 10 minutes so the candle chart has
-history. The tool attaches a candle chart image: the main servers by default,
-or the one server asked for.
+Candle charts use gamebit's own chart endpoint (`fetch_chart`, the call the
+page itself makes, cached 10 minutes). Every price fetch is also stored in
+`meso_price` (app/services/meso_chart.py) and the feature watcher calls
+`refresh()` every 10 minutes, so the chart can still be drawn from the bot's
+own samples when that endpoint fails. The chart shows the main servers by
+default, or the one server asked for.
 """
 
 from __future__ import annotations
@@ -113,14 +115,76 @@ def parse_gamebit(html: str) -> dict:
     }
 
 
-async def fetch_daily_candles(server_id: str) -> list[dict]:
-    async with httpx.AsyncClient(timeout=15, headers=_HEADERS, follow_redirects=True) as c:
-        r = await c.get(_CHART_URL, params={"game": "maple", "sid": server_id, "type": "day"})
+_CHART_TTL = timedelta(minutes=10)
+_CHART_CACHE: dict[tuple[str, str], tuple[datetime, list[dict]]] = {}
+
+
+async def fetch_chart(server_id: str, kind: str = "day") -> list[dict]:
+    """Gamebit's candles for one server (kind: "day" or "hour"), cached 10 minutes."""
+    key = (str(server_id), kind)
+    hit = _CHART_CACHE.get(key)
+    if hit and datetime.now() - hit[0] < _CHART_TTL:
+        return hit[1]
+    async with httpx.AsyncClient(timeout=10, headers=_HEADERS, follow_redirects=True) as c:
+        r = await c.get(_CHART_URL, params={"game": "maple", "sid": server_id, "type": kind})
     r.raise_for_status()
     rows = r.json()
     if not isinstance(rows, list):
         raise RuntimeError("게임비트 차트 응답 형식이 바뀜")
+    _CHART_CACHE[key] = (datetime.now(), rows)
     return rows
+
+
+async def fetch_daily_candles(server_id: str) -> list[dict]:
+    return await fetch_chart(server_id, "day")
+
+
+async def chart_series(names: list[str], by_name: dict[str, dict], daily: bool) -> dict:
+    """server -> (candles, daily) from gamebit's chart. A server whose chart fails is left
+    out, so render() draws it from the bot's own samples instead."""
+    async def one(name: str):
+        sid = (by_name.get(name) or {}).get("server_id")
+        if not sid:
+            return name, None
+        try:
+            rows = await fetch_chart(sid, "day" if daily else "hour")
+        except Exception as e:
+            logger.warning("gamebit chart failed for %s, using own samples: %s", name, e)
+            return name, None
+        series = meso_chart.from_api(rows, daily)
+        return name, (series, daily) if len(series) >= meso_chart.MIN_CANDLES else None
+
+    return {n: v for n, v in await asyncio.gather(*(one(n) for n in names)) if v}
+
+
+async def _render_chart(names: list[str], snap: dict, daily: bool) -> str | None:
+    by_name = {x["name_ko"]: x for x in snap["servers"]}
+    try:
+        series = await chart_series(names, by_name, daily)
+        # A server whose chart failed falls back to the bot's own samples: hourly when
+        # asked, otherwise whatever period its history allows.
+        series = {n: series.get(n) or meso_chart.server_candles(n, daily=None if daily else False)
+                  for n in names}
+        return await asyncio.to_thread(meso_chart.render, names, by_name,
+                                       snap.get("snapshot_label"), None, series)
+    except Exception as e:
+        logger.warning("meso chart failed: %s", e)
+        return None
+
+
+_HOURLY_WORDS = {"시간", "1시간", "시간봉", "1시간봉", "hour", "시간별"}
+_DAILY_WORDS = {"일", "일봉", "day", "일별"}
+
+
+def _split_period(args: list[str]) -> tuple[list[str], bool]:
+    """(server words, daily). 'Hourly' words pick 1-hour candles; the default is daily."""
+    daily, rest = True, []
+    for a in args:
+        if a.lower() in _HOURLY_WORDS:
+            daily = False
+        elif a.lower() not in _DAILY_WORDS:
+            rest.append(a)
+    return rest, daily
 
 
 async def _fetch_and_record(now: datetime) -> dict:
@@ -164,8 +228,10 @@ def _price_line(x: dict) -> str:
 
 
 async def handle_meso_command(args: list[str]) -> tuple[str, list[str]]:
-    """`!메소시세 [서버|전체]`: answered by code. No argument shows the main servers."""
-    target = _normalize_server(" ".join(args))
+    """`!메소시세 [서버|전체] [시간]`: answered by code. No server shows the main servers;
+    "시간" switches the chart from daily to 1-hour candles."""
+    words, daily = _split_period(args)
+    target = _normalize_server(" ".join(words))
     try:
         snap, stale, age = await _resolve_snapshot(datetime.now())
     except Exception as e:
@@ -188,22 +254,14 @@ async def handle_meso_command(args: list[str]) -> tuple[str, list[str]]:
     if stale:
         note += f", {round(age.total_seconds() / 3600, 1)}시간 전 값"
     lines.append(f"({note})")
-    try:
-        b64 = await asyncio.to_thread(meso_chart.render, chart, by_name, snap.get("snapshot_label"))
-    except Exception as e:
-        logger.warning("meso chart failed: %s", e)
-        b64 = None
+    b64 = await _render_chart(chart, snap, daily)
     return "\n".join(lines), [b64] if b64 else []
 
 
-def _attach_chart(config: RunnableConfig | None, servers: list[str], snap: dict) -> bool:
+async def _attach_chart(config: RunnableConfig | None, servers: list[str], snap: dict,
+                        daily: bool) -> bool:
     room_id = int((config or {}).get("configurable", {}).get("room_id", settings.playground_room_id))
-    infos = {x["name_ko"]: x for x in snap["servers"]}
-    try:
-        b64 = meso_chart.render(servers, infos, snap.get("snapshot_label"))
-    except Exception as e:
-        logger.warning("meso chart failed: %s", e)
-        return False
+    b64 = await _render_chart(servers, snap, daily)
     if not b64:
         return False
     collect_generated_image(room_id, b64)
@@ -211,11 +269,12 @@ def _attach_chart(config: RunnableConfig | None, servers: list[str], snap: dict)
 
 
 @tool
-async def get_maple_meso_price(config: RunnableConfig, server: str = "") -> str:
+async def get_maple_meso_price(config: RunnableConfig, server: str = "", period: str = "day") -> str:
     """메이플스토리(본편) 서버별 메소 시세를 1억당 원 기준으로 조회하고 캔들 차트 이미지를 방에 보낸다.
     server: 비우면 주요 서버(스카니아, 루나, 엘리시움). 특정 서버를 물으면 그 서버명
             (스카니아/베라/루나/제니스/크로아/엘리시움/이노시스/유니온/아케인/노바/오로라/
             레드/헬리오스/에오스). 모든 서버 목록을 원할 때만 "전체".
+    period: 차트 주기. 기본 "day"(일봉 30일). "시간별", "오늘 흐름"처럼 짧은 흐름을 물으면 "hour"(1시간봉 48개).
     "메소 시세", "1억당 얼마", "메소 환율", "서버별 메소" 같은 질문에 사용.
     결과 JSON은 출처(게임비트), stale 여부, chart_sent를 포함. 답변엔 자연어로 짧게 요약하고
     "게임비트 기준" 한 줄을 덧붙일 것. chart_sent가 true면 차트는 이미 방에 보냈으니 숫자를 길게 나열하지 말 것."""
@@ -254,6 +313,6 @@ async def get_maple_meso_price(config: RunnableConfig, server: str = "") -> str:
             chart_servers = [target]
         else:
             payload["available_servers"] = [s["name_ko"] for s in snap["servers"]]
-    payload["chart_sent"] = bool(chart_servers) and await asyncio.to_thread(
-        _attach_chart, config, chart_servers, snap)
+    payload["chart_sent"] = bool(chart_servers) and await _attach_chart(
+        config, chart_servers, snap, period.strip().lower() != "hour")
     return json.dumps(payload, ensure_ascii=False, indent=2)

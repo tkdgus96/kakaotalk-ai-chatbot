@@ -41,8 +41,14 @@ class _DbCase(unittest.TestCase):
         self._old = settings.boss_db_url
         settings.boss_db_url = f"sqlite:///{Path(self._tmp.name) / 'meso.db'}"
         init_schema()
+        # No network: gamebit's chart fails unless a test sets self.chart.
+        meso._CHART_CACHE.clear()
+        self.chart = AsyncMock(side_effect=RuntimeError("offline"))
+        self._chart_patch = patch.object(meso, "fetch_chart", lambda *a, **k: self.chart(*a, **k))
+        self._chart_patch.start()
 
     def tearDown(self):
+        self._chart_patch.stop()
         settings.boss_db_url = self._old
         self._tmp.cleanup()
 
@@ -186,6 +192,56 @@ class CommandTest(_DbCase):
         self.assertIn("스카니아", text)
         text, _ = self.run_cmd(["없는서버"])
         self.assertIn("못 찾았어", text)
+
+
+def _api_rows(n, step_hours):
+    import time as _t
+    end = NOW - timedelta(hours=step_hours)
+    return [{"time": int(_t.mktime((end - timedelta(hours=step_hours * (n - 1 - i))).timetuple())),
+             "open": 1500 + i, "high": 1520.6 + i, "low": 1480 + i, "close": 1510 + i}
+            for i in range(n)]
+
+
+class ApiChartTest(_DbCase):
+    def setUp(self):
+        super().setUp()
+        meso._CACHE.update(snap=None, at=None)
+
+    def run_cmd(self, args):
+        with patch.object(meso, "_fetch_gamebit", AsyncMock(return_value=meso.parse_gamebit(_HTML))):
+            return asyncio.run(meso.handle_meso_command(args))
+
+    def test_from_api_trims_and_rounds(self):
+        c = meso_chart.from_api(_api_rows(60, 24), daily=True)
+        self.assertEqual(len(c), meso_chart.DAILY_COUNT)
+        self.assertEqual((c[-1].open, c[-1].high, c[-1].close), (1559, 1580, 1569))
+        self.assertEqual(len(meso_chart.from_api(_api_rows(100, 1), daily=False)), meso_chart.HOURLY_COUNT)
+
+    def test_chart_from_api_without_own_history(self):
+        self.chart = AsyncMock(return_value=_api_rows(40, 24))
+        text, images = self.run_cmd([])
+        self.assertEqual(len(images), 1)
+        kinds = {call.args[1] for call in self.chart.call_args_list}
+        self.assertEqual(kinds, {"day"})
+        self.assertEqual(self.chart.call_count, 3)  # one per main server
+
+    def test_hourly_word(self):
+        self.chart = AsyncMock(return_value=_api_rows(60, 1))
+        text, images = self.run_cmd(["스카니아", "시간"])
+        self.assertIn("스카니아", text)
+        self.assertNotIn("루나", text)
+        self.assertEqual(len(images), 1)
+        self.assertEqual(self.chart.call_args.args, ("2119", "hour"))
+
+    def test_api_failure_falls_back_to_own_samples(self):
+        self.fill("스카니아", 5)
+        text, images = self.run_cmd([])  # self.chart raises
+        self.assertEqual(len(images), 1)
+
+    def test_split_period(self):
+        self.assertEqual(meso._split_period(["루나", "시간봉"]), (["루나"], False))
+        self.assertEqual(meso._split_period(["일봉"]), ([], True))
+        self.assertEqual(meso._split_period([]), ([], True))
 
 
 if __name__ == "__main__":

@@ -1,9 +1,10 @@
 """Meso price history and candle charts.
 
-The bot keeps its own history: the feature watcher stores every server's
-gamebit price every 10 minutes in `meso_price`, and the meso tool also stores
-whatever it fetched. Days before that were filled once from gamebit's daily
-candles (`scripts/backfill_meso_prices.py`, `backfill_daily`).
+Candles come from gamebit's own chart endpoint (app/tools/meso.chart_series,
+`from_api`). The bot also keeps its own history as a fallback for when that
+endpoint fails or changes: the feature watcher stores every server's price
+every 10 minutes in `meso_price` (days before that were filled once with
+scripts/backfill_meso_prices.py, `backfill_daily`).
 
 Candles are built from those samples: hourly candles while there is less than
 3 days of history, daily candles after that. Korean colours: up is red,
@@ -116,14 +117,35 @@ def candles(samples: list[tuple[datetime, int]], daily: bool) -> list[Candle]:
     return out
 
 
-def server_candles(server: str, now: datetime | None = None) -> tuple[list[Candle], bool]:
-    """(candles, daily) for one server, picking the period from how much history exists."""
+HOURLY_COUNT, DAILY_COUNT = 48, 30
+
+
+def server_candles(server: str, now: datetime | None = None,
+                   daily: bool | None = None) -> tuple[list[Candle], bool]:
+    """(candles, daily) for one server from the bot's own samples. With daily=None the
+    period follows how much history exists (the fallback when gamebit's chart fails)."""
     now = _kst(now)
     samples = history(server, now - DAILY_WINDOW)
-    daily = bool(samples) and now - samples[0][0] >= DAILY_AFTER
+    if daily is None:
+        daily = bool(samples) and now - samples[0][0] >= DAILY_AFTER
     if not daily:
         samples = [s for s in samples if s[0] >= now - HOURLY_WINDOW]
     return candles(samples, daily), daily
+
+
+def from_api(rows: list[dict], daily: bool) -> list[Candle]:
+    """Gamebit chart rows ({"time": epoch, "open", "high", "low", "close"}), newest last,
+    trimmed to what one panel shows."""
+    out = []
+    for row in rows:
+        try:
+            start = _kst(datetime.fromtimestamp(int(row["time"]), now_kst().tzinfo))
+            o, h, lo, c = (round(float(row[k])) for k in ("open", "high", "low", "close"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        out.append(Candle(start, o, h, lo, c))
+    out.sort(key=lambda c: c.start)
+    return out[-(DAILY_COUNT if daily else HOURLY_COUNT):]
 
 
 # ---------------------------------------------------------------- drawing
@@ -233,10 +255,13 @@ def _draw_panel(d: ImageDraw.ImageDraw, top: int, server: str, info: dict | None
 
 
 def render(servers: list[str], infos: dict[str, dict], snapshot_label: str | None = None,
-           now: datetime | None = None) -> str | None:
+           now: datetime | None = None,
+           series: dict[str, tuple[list[Candle], bool]] | None = None) -> str | None:
     """PNG (base64) with one candle panel per server, or None until some server has
-    MIN_CANDLES candles."""
-    panels = [(s, *server_candles(s, now)) for s in servers]
+    MIN_CANDLES candles. `series` (server -> (candles, daily)) comes from gamebit's chart;
+    servers missing from it are drawn from the bot's own samples."""
+    series = series or {}
+    panels = [(s, *(series.get(s) or server_candles(s, now))) for s in servers]
     if not any(len(series) >= MIN_CANDLES for _, series, _ in panels):
         return None
     footer_h = 34
@@ -255,5 +280,5 @@ def render(servers: list[str], infos: dict[str, dict], snapshot_label: str | Non
     return base64.b64encode(buf.getvalue()).decode()
 
 
-__all__ = ["MAIN_SERVERS", "Candle", "backfill_daily", "candles", "history", "record", "render",
-           "server_candles"]
+__all__ = ["MAIN_SERVERS", "Candle", "backfill_daily", "candles", "from_api", "history", "record",
+           "render", "server_candles"]
