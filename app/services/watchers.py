@@ -6,6 +6,7 @@
 - Stock condition alerts: every 5 minutes
 - Rain condition alerts: each alert's own hour
 - Patch notes after a deploy: checked every 10 minutes
+- Meso prices from gamebit: stored every 10 minutes (candle chart history)
 - Stale personal Nexon keys and old key links: purged daily at 04:00
 - Weekly room report (`!방리포트 켜기`): Monday 10:00
 """
@@ -18,11 +19,13 @@ import time
 from app.boss.utils.week import now_kst
 from app.dependencies import logger
 from app.services import condition_alerts, maple_keys, maple_watch, patch_notes, room_stats
+from app.tools import meso
 
 TICK_SECONDS = 60
 NOTICE_EVERY = 600
 STOCK_EVERY = 300
 PATCH_EVERY = 600
+MESO_EVERY = 600
 PURGE_HOUR = 4
 EVENT_HOUR = 10
 BOSS_WEEKDAY, BOSS_HOUR = 2, 21  # Wednesday 21:00
@@ -72,6 +75,8 @@ class FeatureWatcher:
             await self._step("weekly_report", room_stats.post_weekly_reports(now))
         if self._due("patch", PATCH_EVERY):
             await self._step("patch", patch_notes.maybe_announce(now))
+        if self._due("meso", MESO_EVERY):
+            await self._step("meso", meso.refresh())
 
     async def run_forever(self) -> None:
         self._running = True

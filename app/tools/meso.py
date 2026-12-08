@@ -1,15 +1,18 @@
 """MapleStory(본편) meso price lookup via gamebit.co.kr.
 
-The page is server-rendered: each server is a `.ranking-item` div whose
-`onclick="changeServer('<sid>','<en>','<ko>',<price>)"` and `data-rate=".."`
-expose everything we need. One regex extracts all 14 servers.
+The page is server-rendered: each server is a `<div class="ranking-item" ...>`
+whose `data-name`, `data-slug`, `data-sid`, `data-price` and `data-rate`
+attributes hold everything we need (layout as of 2026-12-08; the older
+`changeServer(...)` onclick is gone).
 
 Resilience: in-memory cache with a 30-minute fresh TTL. If a refresh fails
 and a cached snapshot is still within 6 hours, we return it with `stale=true`
 so the LLM can disclose the staleness. Past that, an explicit failure JSON.
 
-The tool returns raw structured JSON; the LLM is expected to summarize it
-naturally per the system prompt's KakaoTalk output rules.
+Every fetch is also stored in `meso_price` (app/services/meso_chart.py); the
+feature watcher calls `refresh()` every 10 minutes so the candle chart has
+history. The tool attaches a candle chart image: the main servers by default,
+or the one server asked for.
 """
 
 from __future__ import annotations
@@ -20,18 +23,21 @@ import re
 from datetime import datetime, timedelta
 
 import httpx
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
+
+from app.config import settings
+from app.dependencies import logger
+from app.services import meso_chart
+from app.services.image_service import collect_generated_image
 
 _URL = "https://gamebit.co.kr/maple"
 _HEADERS = {"User-Agent": "Mozilla/5.0 (kakao-talk-ai-bot)", "Accept-Language": "ko"}
 _FRESH_TTL = timedelta(minutes=30)
 _STALE_MAX = timedelta(hours=6)
 
-_ITEM_RE = re.compile(
-    r"changeServer\('(\d+)',\s*'([a-z_]+)',\s*'([^']+)',\s*([\d.]+)\)"
-    r".*?data-rate=\"(-?[\d.]+)\"",
-    re.DOTALL,
-)
+_ITEM_RE = re.compile(r'<div class="ranking-item\b[^"]*"([^>]*)>')
+_ATTR_RE = re.compile(r'data-([a-z-]+)="([^"]*)"')
 _LABEL_RE = re.compile(r"(\d{1,2}시\s*기준)")
 
 CANONICAL = [
@@ -55,12 +61,15 @@ _CACHE: dict = {"snap": None, "at": None}
 _FETCH_LOCK = asyncio.Lock()
 
 
+MAIN = "주요"
+
+
 def _normalize_server(q: str | None) -> str | None:
-    """Return canonical Korean server name, or None if user asked for 전체."""
-    if not q:
-        return None
-    s = q.strip()
-    if s.lower() in ("전체", "all", ""):
+    """Canonical Korean server name, MAIN for the main servers, or None for 전체."""
+    s = (q or "").strip()
+    if s in ("", "주요", "주요서버", "주요 서버", "기본"):
+        return MAIN
+    if s.lower() in ("전체", "all", "모두", "모든 서버"):
         return None
     if s in CANONICAL:
         return s
@@ -74,20 +83,25 @@ async def _fetch_gamebit() -> dict:
     async with httpx.AsyncClient(timeout=10, headers=_HEADERS, follow_redirects=True) as c:
         r = await c.get(_URL)
     r.raise_for_status()
-    html = r.text
-    rows = _ITEM_RE.findall(html)
-    if not rows:
+    return parse_gamebit(r.text)
+
+
+def parse_gamebit(html: str) -> dict:
+    servers = []
+    for attrs in _ITEM_RE.findall(html):
+        d = dict(_ATTR_RE.findall(attrs))
+        try:
+            servers.append({
+                "name_ko": d["name"],
+                "name_en": d.get("slug", ""),
+                "server_id": d.get("sid", ""),
+                "price_won_per_eok": round(float(d["price"])),
+                "change_percent": float(d.get("rate") or 0),
+            })
+        except (KeyError, ValueError):
+            continue
+    if not servers:
         raise RuntimeError("게임비트 HTML에서 서버 목록을 추출하지 못함 (구조 변경 가능성)")
-    servers = [
-        {
-            "name_ko": ko,
-            "name_en": en,
-            "server_id": sid,
-            "price_won_per_eok": round(float(price)),
-            "change_percent": float(rate),
-        }
-        for sid, en, ko, price, rate in rows
-    ]
     label_m = _LABEL_RE.search(html)
     return {
         "source": "gamebit",
@@ -95,6 +109,22 @@ async def _fetch_gamebit() -> dict:
         "fetched_at": datetime.now().isoformat(timespec="seconds"),
         "servers": servers,
     }
+
+
+async def _fetch_and_record(now: datetime) -> dict:
+    snap = await _fetch_gamebit()
+    _CACHE["snap"], _CACHE["at"] = snap, now
+    try:
+        await asyncio.to_thread(meso_chart.record, snap["servers"])
+    except Exception as e:
+        logger.warning("meso price record failed: %s", e)
+    return snap
+
+
+async def refresh() -> None:
+    """Fetch now and store the sample (feature watcher, every 10 minutes)."""
+    async with _FETCH_LOCK:
+        await _fetch_and_record(datetime.now())
 
 
 async def _resolve_snapshot(now: datetime) -> tuple[dict, bool, timedelta]:
@@ -107,8 +137,7 @@ async def _resolve_snapshot(now: datetime) -> tuple[dict, bool, timedelta]:
         if _CACHE["snap"] and now - _CACHE["at"] < _FRESH_TTL:
             return _CACHE["snap"], False, timedelta(0)
         try:
-            snap = await _fetch_gamebit()
-            _CACHE["snap"], _CACHE["at"] = snap, now
+            snap = await _fetch_and_record(now)
             return snap, False, timedelta(0)
         except Exception:
             if _CACHE["snap"] and now - _CACHE["at"] < _STALE_MAX:
@@ -116,14 +145,29 @@ async def _resolve_snapshot(now: datetime) -> tuple[dict, bool, timedelta]:
             raise
 
 
+def _attach_chart(config: RunnableConfig | None, servers: list[str], snap: dict) -> bool:
+    room_id = int((config or {}).get("configurable", {}).get("room_id", settings.playground_room_id))
+    infos = {x["name_ko"]: x for x in snap["servers"]}
+    try:
+        b64 = meso_chart.render(servers, infos, snap.get("snapshot_label"))
+    except Exception as e:
+        logger.warning("meso chart failed: %s", e)
+        return False
+    if not b64:
+        return False
+    collect_generated_image(room_id, b64)
+    return True
+
+
 @tool
-async def get_maple_meso_price(server: str = "전체") -> str:
-    """메이플스토리(본편) 서버별 메소 시세를 1억당 원 기준으로 조회한다.
-    server: 서버명(스카니아/베라/루나/제니스/크로아/엘리시움/이노시스/유니온/
-            아케인/노바/오로라/레드/헬리오스/에오스) 또는 "전체".
+async def get_maple_meso_price(server: str = "", config: RunnableConfig = None) -> str:
+    """메이플스토리(본편) 서버별 메소 시세를 1억당 원 기준으로 조회하고 캔들 차트 이미지를 방에 보낸다.
+    server: 비우면 주요 서버(스카니아, 루나, 엘리시움). 특정 서버를 물으면 그 서버명
+            (스카니아/베라/루나/제니스/크로아/엘리시움/이노시스/유니온/아케인/노바/오로라/
+            레드/헬리오스/에오스). 모든 서버 목록을 원할 때만 "전체".
     "메소 시세", "1억당 얼마", "메소 환율", "서버별 메소" 같은 질문에 사용.
-    결과 JSON은 출처(게임비트)와 stale 여부를 포함. 답변엔 자연어로 요약하고
-    "게임비트 기준" 한 줄을 덧붙일 것."""
+    결과 JSON은 출처(게임비트), stale 여부, chart_sent를 포함. 답변엔 자연어로 짧게 요약하고
+    "게임비트 기준" 한 줄을 덧붙일 것. chart_sent가 true면 차트는 이미 방에 보냈으니 숫자를 길게 나열하지 말 것."""
     now = datetime.now()
     target = _normalize_server(server)
 
@@ -144,15 +188,21 @@ async def get_maple_meso_price(server: str = "전체") -> str:
     if stale:
         payload["stale_age_hours"] = round(age.total_seconds() / 3600, 1)
 
+    chart_servers: list[str] = []
     if target is None:
         payload["servers"] = snap["servers"]
+        chart_servers = list(meso_chart.MAIN_SERVERS)
+    elif target == MAIN:
+        payload["servers"] = [s for s in snap["servers"] if s["name_ko"] in meso_chart.MAIN_SERVERS]
+        chart_servers = list(meso_chart.MAIN_SERVERS)
     else:
         match = next((s for s in snap["servers"] if s["name_ko"] == target), None)
+        payload["server_query"] = server
+        payload["server"] = match
         if match:
-            payload["server_query"] = server
-            payload["server"] = match
+            chart_servers = [target]
         else:
-            payload["server_query"] = server
-            payload["server"] = None
             payload["available_servers"] = [s["name_ko"] for s in snap["servers"]]
+    payload["chart_sent"] = bool(chart_servers) and await asyncio.to_thread(
+        _attach_chart, config, chart_servers, snap)
     return json.dumps(payload, ensure_ascii=False, indent=2)

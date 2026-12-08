@@ -358,6 +358,14 @@ CREATE TABLE IF NOT EXISTS recent_recommendation (
 );
 CREATE INDEX IF NOT EXISTS idx_recent_recommendation_lookup
   ON recent_recommendation(room_id, user_key, created_at);
+
+-- Meso price samples from gamebit (app/services/meso_chart.py), naive KST.
+CREATE TABLE IF NOT EXISTS meso_price (
+  server TEXT NOT NULL,
+  price INTEGER NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_meso_price_server_at ON meso_price(server, at);
 """
         )
         # Migrations for pre-existing DBs (ADD COLUMN is a no-op error if present).
