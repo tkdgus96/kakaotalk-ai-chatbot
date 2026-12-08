@@ -209,7 +209,7 @@ def _draw_panel(d: ImageDraw.ImageDraw, top: int, server: str, info: dict | None
         x += d.textlength(f"{_won(price)}원", font=_font(20, True)) + 10
     if rate is not None:
         color = UP if rate > 0 else DOWN if rate < 0 else FLAT
-        mark = "▲" if rate > 0 else "▼" if rate < 0 else "-"
+        mark = "▲" if rate > 0 else "▼" if rate < 0 else ""
         d.text((x, top + 21), f"{mark}{abs(rate):.2f}%", font=_font(16), fill=color)
     period = "일봉" if daily else "1시간봉"
     label = f"{period} · 1억 메소당 원"

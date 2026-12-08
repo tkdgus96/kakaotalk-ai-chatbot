@@ -184,7 +184,7 @@ class CommandTest(_DbCase):
 
     def test_named_and_all(self):
         text, images = self.run_cmd(["레드"])
-        self.assertIn("레드 1,541원", text)
+        self.assertIn("레드 1,541원 0.00%", text)
         self.assertNotIn("스카니아", text)
         self.assertEqual(images, [])  # no history yet
         text, _ = self.run_cmd(["전체"])

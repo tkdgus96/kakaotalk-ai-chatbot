@@ -223,7 +223,7 @@ async def _resolve_snapshot(now: datetime) -> tuple[dict, bool, timedelta]:
 
 def _price_line(x: dict) -> str:
     rate = x.get("change_percent") or 0
-    mark = "▲" if rate > 0 else "▼" if rate < 0 else "-"
+    mark = "▲" if rate > 0 else "▼" if rate < 0 else ""
     return f"{x['name_ko']} {x['price_won_per_eok']:,}원 {mark}{abs(rate):.2f}%"
 
 
