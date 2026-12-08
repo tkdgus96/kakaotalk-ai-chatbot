@@ -1,9 +1,9 @@
 """Meso price history and candle charts.
 
-Gamebit only shows the current price per server (its own chart data sits under
-/jdata2/, which its robots.txt disallows), so the bot keeps its own history:
-the feature watcher stores every server's price every 10 minutes in
-`meso_price`, and the meso tool also stores whatever it fetched.
+The bot keeps its own history: the feature watcher stores every server's
+gamebit price every 10 minutes in `meso_price`, and the meso tool also stores
+whatever it fetched. Days before that were filled once from gamebit's daily
+candles (`scripts/backfill_meso_prices.py`, `backfill_daily`).
 
 Candles are built from those samples: hourly candles while there is less than
 3 days of history, daily candles after that. Korean colours: up is red,
@@ -52,6 +52,34 @@ def record(servers: list[dict], at: datetime | None = None) -> None:
     with get_conn() as conn:
         conn.executemany("INSERT INTO meso_price(server, price, at) VALUES (?, ?, ?)", rows)
         conn.execute("DELETE FROM meso_price WHERE at < ?", (cutoff,))
+
+
+def backfill_daily(server: str, rows: list[dict], today: datetime | None = None) -> int:
+    """Store gamebit daily candles ({"time": KST midnight epoch, "open", "high", "low",
+    "close"}) as four samples per day. Today and days that already have samples are
+    skipped, so the watcher's own data always wins. Returns the number of days added."""
+    today_s = _kst(today).strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        have = {r[0] for r in conn.execute(
+            "SELECT DISTINCT substr(at, 1, 10) FROM meso_price WHERE server = ?", (server,))}
+    batch, added = [], 0
+    for row in rows:
+        try:
+            day = _kst(datetime.fromtimestamp(int(row["time"]), now_kst().tzinfo))
+            o, h, lo, c = (round(float(row[k])) for k in ("open", "high", "low", "close"))
+        except (KeyError, TypeError, ValueError):
+            continue
+        key = day.strftime("%Y-%m-%d")
+        if key >= today_s or key in have:
+            continue
+        # candles() keeps the first and last sample as open/close, max/min as high/low.
+        for hour, price in ((0, o), (8, h), (16, lo), (23, c)):
+            batch.append((server, price, f"{key}T{hour:02d}:00:00"))
+        added += 1
+    if batch:
+        with get_conn() as conn:
+            conn.executemany("INSERT INTO meso_price(server, price, at) VALUES (?, ?, ?)", batch)
+    return added
 
 
 def history(server: str, since: datetime) -> list[tuple[datetime, int]]:
@@ -227,4 +255,5 @@ def render(servers: list[str], infos: dict[str, dict], snapshot_label: str | Non
     return base64.b64encode(buf.getvalue()).decode()
 
 
-__all__ = ["MAIN_SERVERS", "Candle", "candles", "history", "record", "render", "server_candles"]
+__all__ = ["MAIN_SERVERS", "Candle", "backfill_daily", "candles", "history", "record", "render",
+           "server_candles"]

@@ -143,5 +143,50 @@ class ToolTest(_DbCase):
         self.assertEqual(images, [])
 
 
+class BackfillTest(_DbCase):
+    def test_daily_candles_fill_past_days_only(self):
+        import time as _t
+        day = lambda d: int(_t.mktime((NOW - timedelta(days=d)).replace(hour=0).timetuple()))
+        rows = [{"time": day(d), "open": 1500, "high": 1550.4, "low": 1450, "close": 1520}
+                for d in (5, 4, 3, 2, 1, 0)]
+        meso_chart.record([{"name_ko": "베라", "price_won_per_eok": 1400}], NOW - timedelta(days=2))
+        added = meso_chart.backfill_daily("베라", rows, NOW)
+        self.assertEqual(added, 4)  # day 2 already has a sample, today is skipped
+        series, daily = meso_chart.server_candles("베라", NOW)
+        self.assertTrue(daily)
+        c = series[0]
+        self.assertEqual((c.open, c.high, c.low, c.close), (1500, 1550, 1450, 1520))
+        self.assertEqual(meso_chart.backfill_daily("베라", rows, NOW), 0)  # idempotent
+
+
+class CommandTest(_DbCase):
+    def setUp(self):
+        super().setUp()
+        meso._CACHE.update(snap=None, at=None)
+
+    def run_cmd(self, args):
+        with patch.object(meso, "_fetch_gamebit", AsyncMock(return_value=meso.parse_gamebit(_HTML))):
+            return asyncio.run(meso.handle_meso_command(args))
+
+    def test_main_servers_by_default(self):
+        self.fill("스카니아", 5)
+        text, images = self.run_cmd([])
+        self.assertIn("스카니아 1,507원 ▲0.03%", text)
+        self.assertIn("엘리시움 1,501원 ▼3.91%", text)
+        self.assertNotIn("레드", text)
+        self.assertEqual(len(images), 1)
+
+    def test_named_and_all(self):
+        text, images = self.run_cmd(["레드"])
+        self.assertIn("레드 1,541원", text)
+        self.assertNotIn("스카니아", text)
+        self.assertEqual(images, [])  # no history yet
+        text, _ = self.run_cmd(["전체"])
+        self.assertIn("레드", text)
+        self.assertIn("스카니아", text)
+        text, _ = self.run_cmd(["없는서버"])
+        self.assertIn("못 찾았어", text)
+
+
 if __name__ == "__main__":
     unittest.main()

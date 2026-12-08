@@ -32,6 +32,8 @@ from app.services import meso_chart
 from app.services.image_service import collect_generated_image
 
 _URL = "https://gamebit.co.kr/maple"
+# The page's chart calls this; used once per server by scripts/backfill_meso_prices.py.
+_CHART_URL = "https://gamebit.co.kr/v3_get_chart_data.php"
 _HEADERS = {"User-Agent": "Mozilla/5.0 (kakao-talk-ai-bot)", "Accept-Language": "ko"}
 _FRESH_TTL = timedelta(minutes=30)
 _STALE_MAX = timedelta(hours=6)
@@ -111,6 +113,16 @@ def parse_gamebit(html: str) -> dict:
     }
 
 
+async def fetch_daily_candles(server_id: str) -> list[dict]:
+    async with httpx.AsyncClient(timeout=15, headers=_HEADERS, follow_redirects=True) as c:
+        r = await c.get(_CHART_URL, params={"game": "maple", "sid": server_id, "type": "day"})
+    r.raise_for_status()
+    rows = r.json()
+    if not isinstance(rows, list):
+        raise RuntimeError("게임비트 차트 응답 형식이 바뀜")
+    return rows
+
+
 async def _fetch_and_record(now: datetime) -> dict:
     snap = await _fetch_gamebit()
     _CACHE["snap"], _CACHE["at"] = snap, now
@@ -145,6 +157,45 @@ async def _resolve_snapshot(now: datetime) -> tuple[dict, bool, timedelta]:
             raise
 
 
+def _price_line(x: dict) -> str:
+    rate = x.get("change_percent") or 0
+    mark = "▲" if rate > 0 else "▼" if rate < 0 else "-"
+    return f"{x['name_ko']} {x['price_won_per_eok']:,}원 {mark}{abs(rate):.2f}%"
+
+
+async def handle_meso_command(args: list[str]) -> tuple[str, list[str]]:
+    """`!메소시세 [서버|전체]`: answered by code. No argument shows the main servers."""
+    target = _normalize_server(" ".join(args))
+    try:
+        snap, stale, age = await _resolve_snapshot(datetime.now())
+    except Exception as e:
+        logger.warning("meso command failed: %s", e)
+        return "메소 시세를 가져오지 못했어. 잠시 후 다시 해줘.", []
+    by_name = {x["name_ko"]: x for x in snap["servers"]}
+    if target is None:
+        rows, chart = snap["servers"], list(meso_chart.MAIN_SERVERS)
+    elif target == MAIN:
+        rows = [by_name[n] for n in meso_chart.MAIN_SERVERS if n in by_name]
+        chart = list(meso_chart.MAIN_SERVERS)
+    elif target in by_name:
+        rows, chart = [by_name[target]], [target]
+    else:
+        return f"'{target}' 서버를 못 찾았어. 서버: {', '.join(by_name)}", []
+    lines = ["[메소 시세] 1억 메소당"] + [_price_line(x) for x in rows]
+    note = "게임비트 기준"
+    if snap.get("snapshot_label"):
+        note += f", 변동률은 {snap['snapshot_label']}"
+    if stale:
+        note += f", {round(age.total_seconds() / 3600, 1)}시간 전 값"
+    lines.append(f"({note})")
+    try:
+        b64 = await asyncio.to_thread(meso_chart.render, chart, by_name, snap.get("snapshot_label"))
+    except Exception as e:
+        logger.warning("meso chart failed: %s", e)
+        b64 = None
+    return "\n".join(lines), [b64] if b64 else []
+
+
 def _attach_chart(config: RunnableConfig | None, servers: list[str], snap: dict) -> bool:
     room_id = int((config or {}).get("configurable", {}).get("room_id", settings.playground_room_id))
     infos = {x["name_ko"]: x for x in snap["servers"]}
@@ -160,7 +211,7 @@ def _attach_chart(config: RunnableConfig | None, servers: list[str], snap: dict)
 
 
 @tool
-async def get_maple_meso_price(server: str = "", config: RunnableConfig = None) -> str:
+async def get_maple_meso_price(config: RunnableConfig, server: str = "") -> str:
     """메이플스토리(본편) 서버별 메소 시세를 1억당 원 기준으로 조회하고 캔들 차트 이미지를 방에 보낸다.
     server: 비우면 주요 서버(스카니아, 루나, 엘리시움). 특정 서버를 물으면 그 서버명
             (스카니아/베라/루나/제니스/크로아/엘리시움/이노시스/유니온/아케인/노바/오로라/
