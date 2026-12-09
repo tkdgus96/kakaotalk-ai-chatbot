@@ -17,6 +17,7 @@ data/
 
 # Claude/OMC local config
 .claude/
+CLAUDE.md
 .omc/
 
 # Node deps (ws-scrcpy tooling)
