@@ -58,6 +58,9 @@ class IrisMessage:
     kind: str = "text"
     sent_at: datetime | None = None  # KakaoTalk's own timestamp (KST, naive)
     mentioned_user_ids: tuple[int, ...] = ()
+    # A thread comment (댓글) carries the parent message's chat_logs.id here and no
+    # src_message, unlike a 답장 (type 26). See fetch_thread_parent.
+    thread_id: int | None = None
 
 
 # KakaoTalk chat_logs.type -> coarse kind. (Community-documented values; unknown
@@ -273,7 +276,31 @@ def parse_iris_webhook(payload: object) -> IrisMessage | None:
         kind=kind,
         sent_at=_parse_sent_at(raw.get("created_at")),
         mentioned_user_ids=_extract_mentions(attachment),
+        thread_id=_as_int(raw.get("thread_id")) or None,
     )
+
+
+async def fetch_thread_parent(thread_id: int) -> QuotedMessage | None:
+    """The message a thread comment hangs under, read from the KakaoTalk DB through
+    Iris `/query` (decrypted). A comment then works like a 답장 to that message."""
+    # Iris decrypts `message` only when the row's `v` (encryption info) is selected too.
+    sql = f"SELECT message, user_id, type, v FROM db1.chat_logs WHERE id = {int(thread_id)} LIMIT 1"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as http:
+            r = await http.post(f"{settings.iris_base_url.rstrip('/')}/query", json={"query": sql})
+        body = r.json() if r.status_code == 200 else {}
+        rows = body.get("data") or body.get("payload") or [] if isinstance(body, dict) else body
+        row = rows[0] if isinstance(rows, list) and rows else None
+    except Exception as e:
+        logger.warning("thread parent lookup failed: %s", e)
+        return None
+    if not isinstance(row, dict):
+        return None
+    text = str(row.get("message") or "").strip()
+    if not text:
+        return None
+    return QuotedMessage(text=text, src_type=_as_int(row.get("type")),
+                         src_user_id=_as_int(row.get("user_id")), src_log_id=int(thread_id))
 
 
 def is_self_message(message: IrisMessage) -> bool:
@@ -515,23 +542,26 @@ async def handle_iris_webhook(payload: object) -> dict:
 
     msg_text = message.msg
     is_command = is_command_message(msg_text) and message.kind not in _PLACEHOLDER_KINDS
+    quoted = message.quoted
+    if quoted is None and message.thread_id:
+        quoted = await fetch_thread_parent(message.thread_id)
     bot_user_id: int | None = None
-    if message.quoted or message.mentioned_user_ids:
+    if quoted or message.mentioned_user_ids:
         bot_user_id = await get_bot_user_id()
 
     quoted_text = None
     quoted_sender = None
-    if message.quoted:
-        quoted_text = message.quoted.text
+    if quoted:
+        quoted_text = quoted.text
         quoted_sender = await asyncio.to_thread(
-            resolve_quoted_sender, room_id, message.quoted, bot_user_id
+            resolve_quoted_sender, room_id, quoted, bot_user_id
         ) or None
         # Replying to one of the bot's own messages addresses the bot even
         # without the "!" trigger — treat it as a follow-up question.
         if (
             settings.iris_reply_to_bot_is_command
             and bot_user_id is not None
-            and message.quoted.src_user_id == bot_user_id
+            and quoted.src_user_id == bot_user_id
         ):
             is_command = True
 

@@ -224,6 +224,56 @@ class ReplyToBotWebhookTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data.quoted_text, "오늘 서울 20도야")
         self.assertEqual(data.quoted_sender, sorted(settings.iris_self_names)[0])
 
+    async def test_thread_comment_quotes_its_parent(self):
+        """A 댓글 has thread_id instead of src_message; the parent is read from Iris."""
+        import app.services.chat_service as chat_service
+        from unittest.mock import patch
+
+        captured = {}
+
+        async def fake_handle_chat(data):
+            captured["data"] = data
+            return {"answer": "ok"}
+
+        async def fake_bot_id(client=None):
+            return 999
+
+        async def fake_parent(thread_id):
+            captured["thread_id"] = thread_id
+            return QuotedMessage(text="[약속 알림 #3] 12/11(금) 케엪 먹기", src_user_id=999,
+                                 src_log_id=thread_id)
+
+        class Client:
+            def __init__(self, *a, **k):
+                pass
+
+            async def send_text(self, chat_id, message):
+                return True
+
+        old_handle = chat_service.handle_chat
+        chat_service.handle_chat = fake_handle_chat
+        iris_service.get_bot_user_id = fake_bot_id
+        iris_service.IrisClient = Client
+        try:
+            with patch.object(iris_service, "fetch_thread_parent", fake_parent):
+                await iris_service.handle_iris_webhook({
+                    "msg": "응", "room": "방", "sender": "철수",
+                    "json": {"chat_id": 1, "type": 1, "attachment": "{}",
+                             "thread_id": "3991731766633775105"},
+                })
+        finally:
+            chat_service.handle_chat = old_handle
+
+        self.assertEqual(captured["thread_id"], 3991731766633775105)
+        data = captured["data"]
+        self.assertTrue(data.is_command)
+        self.assertIn("[약속 알림 #3]", data.quoted_text)
+
+    def test_plain_message_has_no_thread(self):
+        msg = parse_iris_webhook({"msg": "응", "sender": "철수",
+                                  "json": {"chat_id": 1, "type": 1, "thread_id": None}})
+        self.assertIsNone(msg.thread_id)
+
 
 class FormatQuoteTests(unittest.TestCase):
     def test_format_quote_line(self):

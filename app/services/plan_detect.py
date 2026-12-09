@@ -146,7 +146,7 @@ async def maybe_suggest(room_id: int, sender: str, text: str) -> str | None:
     when_text = when_text.replace("Mon", "월").replace("Tue", "화").replace("Wed", "수").replace(
         "Thu", "목").replace("Fri", "금").replace("Sat", "토").replace("Sun", "일")
     return (f"[약속 알림 #{seq}] {when_text} {plan['title']}\n"
-            f"{at:%m/%d %H:%M}에 알려드릴까요? 이 메시지에 '응'이라고 답장하면 등록할게요.")
+            f"{at:%m/%d %H:%M}에 알려드릴까요? 이 메시지에 '응'이라고 답장이나 댓글을 달면 등록할게요.")
 
 
 def accept(room_id: int, quoted_text: str | None, reply: str) -> str | None:
