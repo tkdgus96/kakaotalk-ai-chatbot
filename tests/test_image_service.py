@@ -1,3 +1,4 @@
+import base64
 import time
 import unittest
 from unittest import mock
@@ -113,3 +114,29 @@ class EnglishImagePromptTests(unittest.IsolatedAsyncioTestCase):
         fake.ainvoke = mock.AsyncMock(return_value=mock.Mock(content="구운 곱창"))
         with mock.patch.object(img, "light_llm", fake):
             self.assertEqual(await img._english_image_prompt("곱창 사진"), "곱창 사진")
+
+
+class WebImageSearchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_html_result_is_skipped_for_the_next_image(self):
+        import io as _io
+        from unittest.mock import AsyncMock, MagicMock, patch as _patch
+
+        from PIL import Image as _Image
+
+        from app.config import settings as _settings
+        from app.services import image_service as svc
+
+        buf = _io.BytesIO()
+        _Image.new("RGB", (4, 4), "red").save(buf, format="PNG")
+        res = MagicMock(status_code=200)
+        res.json.return_value = {"items": [{"link": "https://a/login"}, {"link": "https://b/cat.png"}]}
+        client = MagicMock()
+        client.__aenter__ = AsyncMock(return_value=MagicMock(get=AsyncMock(return_value=res)))
+        client.__aexit__ = AsyncMock(return_value=False)
+        downloads = {"https://a/login": (b"<html>login</html>", "text/html"),
+                     "https://b/cat.png": (buf.getvalue(), "image/png")}
+        with _patch.object(_settings, "naver_client_id", "x"), _patch.object(_settings, "naver_client_secret", "y"), \
+                _patch.object(svc.httpx, "AsyncClient", return_value=client), \
+                _patch.object(svc, "_download_bytes", AsyncMock(side_effect=lambda u: downloads[u])):
+            b64 = await svc.search_web_image_b64("고양이")
+        self.assertTrue(base64.b64decode(b64).startswith(b"\xff\xd8"))  # the PNG, re-encoded as JPEG

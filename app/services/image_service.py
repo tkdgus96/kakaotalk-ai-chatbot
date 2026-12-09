@@ -87,10 +87,12 @@ async def _download_b64(url: str, timeout: float = 20.0) -> tuple[str, str] | No
     return base64.b64encode(raw).decode(), mime
 
 
-def _to_send_jpeg_b64(raw: bytes, max_dim: int = 1280, quality: int = 85) -> str:
+def _to_send_jpeg_b64(raw: bytes, max_dim: int = 1280, quality: int = 85,
+                      strict: bool = False) -> str | None:
     """Re-encode to a reasonably sized JPEG for reliable KakaoTalk delivery.
     Large PNGs (gpt-image) / news photos can silently fail to send otherwise.
-    Falls back to raw base64 if Pillow can't decode it."""
+    Falls back to raw base64 if Pillow can't decode it, or returns None with
+    strict=True (web search results: the link may answer with an HTML page)."""
     try:
         from PIL import Image
 
@@ -100,6 +102,9 @@ def _to_send_jpeg_b64(raw: bytes, max_dim: int = 1280, quality: int = 85) -> str
         im.save(buf, format="JPEG", quality=quality)
         return base64.b64encode(buf.getvalue()).decode()
     except Exception as e:
+        if strict:
+            logger.info("not an image, skipped: %s", e)
+            return None
         logger.warning("image compress failed, sending raw: %s", e)
         return base64.b64encode(raw).decode()
 
@@ -424,8 +429,11 @@ async def search_web_image_b64(query: str) -> str | None:
             if not link:
                 continue
             got = await _download_bytes(link)
-            if got:
-                return _to_send_jpeg_b64(got[0])
+            # A link that redirects to a login or HTML page sent as-is showed up as
+            # an empty image in KakaoTalk (2026-12-09); try the next result instead.
+            b64 = _to_send_jpeg_b64(got[0], strict=True) if got else None
+            if b64:
+                return b64
         return None
     except Exception as e:
         logger.warning("naver image search failed: %s", e)
