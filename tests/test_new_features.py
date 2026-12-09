@@ -49,6 +49,9 @@ class ReminderParseTests(unittest.TestCase):
         self.assertEqual(self.parse("다음주 월요일 오전 10시"), datetime(2026, 12, 7, 10, 0, tzinfo=KST))
         self.assertEqual(self.parse("12월 5일 10시 반"), datetime(2026, 12, 5, 10, 30, tzinfo=KST))
         self.assertEqual(self.parse("30분 뒤"), NOW + timedelta(minutes=30))
+        # Slash dates, as the bot's own "[약속 알림]" writes them (was read as today).
+        self.assertEqual(self.parse("12/5(토) 18:00"), datetime(2026, 12, 5, 18, 0, tzinfo=KST))
+        self.assertEqual(self.parse("1/3 오전 9시"), datetime(2027, 1, 3, 9, 0, tzinfo=KST))
 
     def test_ambiguous_hours(self):
         self.assertEqual(self.parse("3시"), datetime(2026, 12, 2, 15, 0, tzinfo=KST))  # 3pm passed -> tomorrow

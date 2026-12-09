@@ -94,6 +94,16 @@ class ParseWebhookTests(unittest.TestCase):
         payload = {"msg": "답장", "room": "방", "sender": "온반봇", "json": {"chat_id": 1}}
         self.assertTrue(is_self_message(parse_iris_webhook(payload)))
 
+    def test_echo_named_iris_is_caught_by_user_id(self):
+        # The bot's own rows often come back with sender "Iris", not its nickname.
+        echo = parse_iris_webhook({"msg": "[약속 알림 #4] 12/11(금) 18:00 케엪 먹기", "room": "방",
+                                   "sender": "Iris", "json": {"chat_id": 1, "user_id": 444}})
+        self.assertTrue(is_self_message(echo, bot_user_id=444))
+        self.assertFalse(is_self_message(echo, bot_user_id=None))
+        member = parse_iris_webhook({"msg": "응", "room": "방", "sender": "철수",
+                                     "json": {"chat_id": 1, "user_id": 555}})
+        self.assertFalse(is_self_message(member, bot_user_id=444))
+
 
 class QuoteParseTests(unittest.TestCase):
     def test_parses_reply_attachment(self):

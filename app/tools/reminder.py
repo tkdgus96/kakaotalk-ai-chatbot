@@ -21,7 +21,9 @@ def _base_day(raw: str, now: datetime) -> datetime:
         return now + timedelta(days=1)
     if "모레" in raw:
         return now + timedelta(days=2)
-    date = re.search(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", raw)
+    # "12월 11일" or "12/11" (the bot's own suggestions write dates this way).
+    date = (re.search(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일", raw)
+            or re.search(r"(?<![\d/])(\d{1,2})\s*/\s*(\d{1,2})(?![\d/])", raw))
     if date:
         month, day = int(date.group(1)), int(date.group(2))
         try:

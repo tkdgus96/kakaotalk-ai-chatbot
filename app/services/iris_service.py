@@ -303,12 +303,16 @@ async def fetch_thread_parent(thread_id: int) -> QuotedMessage | None:
                          src_user_id=_as_int(row.get("user_id")), src_log_id=int(thread_id))
 
 
-def is_self_message(message: IrisMessage) -> bool:
+def is_self_message(message: IrisMessage, bot_user_id: int | None = None) -> bool:
     """Iris sees the bot account's own sent rows in the DB — skip the echo.
+    The echo's sender is often "Iris", not the bot's nickname, so the bot's
+    user id is checked too (before 2026-12-09 only names were, and the bot's own
+    "[약속 알림 #N]" came back as a new plan).
     Exception: in the bot account's own self-chat (health/report chat) the
     operator types as the bot, so trigger-prefixed commands there are real
     input (e.g. `!리포트`) and pass through."""
-    if message.sender not in settings.iris_self_names:
+    by_id = bot_user_id is not None and message.user_id == bot_user_id
+    if message.sender not in settings.iris_self_names and not by_id:
         return False
     self_chats = {int(settings.health_self_chat_id or 0), int(settings.report_chat_id or 0)} - {0}
     if message.chat_id in self_chats and is_command_message(message.msg):
@@ -524,7 +528,7 @@ async def handle_iris_webhook(payload: object) -> dict:
     if message.kind in IGNORED_KINDS:
         # System feeds and emoticon-only messages: no memory/summary value.
         return {"ok": True, "handled": False, "ignored": message.kind}
-    if is_self_message(message):
+    if is_self_message(message, await get_bot_user_id()):
         return {"ok": True, "handled": False}
 
     room_id, room_name = await asyncio.to_thread(resolve_room, message.chat_id, message.room_name)
