@@ -25,6 +25,43 @@ class CachedSystemTests(unittest.TestCase):
         self.assertNotIn("현재 방 ID", prompt)
 
 
+class TurnTimeTests(unittest.TestCase):
+    """Every chat pass of one turn must send the same per-turn system message,
+    otherwise the 2nd and 3rd pass miss the cache past the fixed prompt."""
+
+    def _system_sent(self, state, now):
+        import asyncio
+        from datetime import datetime
+        from unittest.mock import AsyncMock
+        from app.config import settings
+
+        model = AsyncMock(ainvoke=AsyncMock(return_value=AIMessage(content="응")))
+        with patch.object(settings, "enable_model_routing", False), \
+                patch.object(graph, "llm_with_tools", model), \
+                patch.object(graph, "now_kst", return_value=datetime(2026, 12, 9, *now)), \
+                patch("app.services.image_service.get_recent_room_image", return_value=None):
+            asyncio.run(graph.chat(state))
+        return model.ainvoke.await_args.args[0][1].content
+
+    def test_passes_reuse_the_turn_time(self):
+        from langchain_core.messages import HumanMessage, ToolMessage
+
+        state = {"messages": [HumanMessage(content="날씨")], "room_id": 1, "sender": "a",
+                 "turn_time": "2026-12-09 13:00:00 Wednesday KST"}
+        first = self._system_sent(state, (13, 0, 0))
+        call = AIMessage(content="", tool_calls=[{"name": "get_weather", "args": {}, "id": "c1"}])
+        state["messages"] += [call, ToolMessage(content="맑음", tool_call_id="c1")]
+        second = self._system_sent(state, (13, 0, 7))
+        self.assertEqual(first, second)
+        self.assertIn("2026-12-09 13:00:00", second)
+
+    def test_without_turn_time_falls_back_to_now(self):
+        from langchain_core.messages import HumanMessage
+
+        state = {"messages": [HumanMessage(content="날씨")], "room_id": 1, "sender": "a"}
+        self.assertIn("2026-12-09 13:05:00", self._system_sent(state, (13, 5, 0)))
+
+
 class CacheWriteCostTests(unittest.TestCase):
     def test_writes_cost_more_and_reads_less_on_gpt6(self):
         plain = us._token_cost("gpt-6.1-terra", 10_000, 0)

@@ -91,8 +91,9 @@ def _price_key(model: str) -> str:
     return name
 
 
-# GPT-5.6 and later bill prompt tokens written to the cache (default 30m lifetime)
-# at 1.25x the input rate (OpenAI prompt caching guide, checked 2026-12-07).
+# GPT-5.6 and later bill prompt tokens written to the cache at 1.25x the input rate
+# (OpenAI prompt caching guide, checked 2026-12-07). gpt-6.1-terra accepts only the
+# 24h cache retention (prompt_cache_retention="in_memory" is rejected, 2026-12-09).
 # Which models: llm_factory.bills_cache_writes.
 CACHE_WRITE_MULT = 1.25
 

@@ -139,6 +139,10 @@ class ChatState(TypedDict):
     _forced_tool: bool
     # Tool groups the router picked for this turn (app/tool_routing.py); None = every tool.
     tool_groups: list[str] | None
+    # "현재 시각" fixed once per turn in retrieve. Recomputed on every chat pass, its
+    # seconds changed the per-turn system message, so the 2nd and 3rd pass of a turn
+    # read only the fixed prompt from the cache and paid 1.25x for the rest again.
+    turn_time: str
 
 
 def _resolve(config):
@@ -478,7 +482,12 @@ async def retrieve(state: ChatState, config) -> dict:
         _retrieve_memory(state, config),
         tool_routing.classify(state["messages"], query, state.get("quoted_context", "")),
     )
-    return {**memory, "tool_groups": sorted(groups) if groups is not None else None}
+    return {**memory, "tool_groups": sorted(groups) if groups is not None else None,
+            "turn_time": _turn_time()}
+
+
+def _turn_time() -> str:
+    return now_kst().strftime("%Y-%m-%d %H:%M:%S %A KST")
 
 
 async def _retrieve_memory(state: ChatState, config) -> dict:
@@ -726,7 +735,7 @@ async def chat(state: ChatState) -> dict:
         return {"messages": [AIMessage(content=injection_answer)]}
 
     variant = settings.prompt_variant_overrides.get(room_id, settings.default_prompt_variant)
-    now_str = now_kst().strftime("%Y-%m-%d %H:%M:%S %A KST")
+    now_str = state.get("turn_time") or _turn_time()
     # Everything below changes per turn, so it goes in a second system message;
     # the first one (fixed prompt) is the prompt-cache prefix (see _cached_system).
     system_content = (

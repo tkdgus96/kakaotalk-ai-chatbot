@@ -12,7 +12,7 @@ from app.boss.services.command_parser import parse_command
 from app.boss.utils.week import KST, now_kst
 from app.chat_log import add_chat_log
 from app.config import settings
-from app.dependencies import boss_service, llm, logger, message_buffers, vectorstore
+from app.dependencies import boss_service, light_llm, llm, logger, message_buffers, vectorstore
 from app.graph import graph
 from app.models import KakaoMsg
 from app.prompts import FILTER_SYSTEM_PROMPT, SUMMARIZE_SYSTEM_PROMPT
@@ -77,7 +77,7 @@ async def flush_buffer(room_id: int):
         HumanMessage(content=conversation),
     ]
 
-    response = await llm.ainvoke(filter_prompt)
+    response = await llm.ainvoke(filter_prompt, config={"metadata": {"usage_kind": "buffer_summary"}})
     summary = response.content.strip()
     if summary and summary != "없음":
         vectorstore.add_documents(
@@ -103,8 +103,11 @@ async def summarize_history(messages):
         SystemMessage(content=SUMMARIZE_SYSTEM_PROMPT),
         HumanMessage(content=conversation),
     ]
-    response = await llm.ainvoke(summary_prompt)
-    return response.content
+    # Runs before every turn once the history is long, so it uses the light model
+    # (it was the chat model: about a tenth of each turn's cost, 2026-12-09).
+    response = await light_llm.ainvoke(summary_prompt,
+                                       config={"metadata": {"usage_kind": "history_summary"}})
+    return text_of(response)
 
 
 def _help_text() -> str:

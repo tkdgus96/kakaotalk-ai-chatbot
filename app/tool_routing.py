@@ -10,6 +10,13 @@ next pass of the same turn.
 
 The classification runs next to memory retrieval (graph.retrieve), so it adds
 little or no wait.
+
+Off by default (ENABLE_TOOL_ROUTING=false) since 2026-12-09. The tool schemas
+sit at the very start of the prompt, so each tool combination is its own cache
+prefix: with routing on, most first passes missed the cache and paid the 1.25x
+write rate on ~12k tokens. GPT-6 models keep the cache for 24h, so sending every
+tool is read back at the cached rate (1/20) on almost every turn, which costs
+less than sending fewer tools uncached.
 """
 
 from __future__ import annotations
