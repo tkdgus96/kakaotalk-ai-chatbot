@@ -5,10 +5,16 @@ from dataclasses import dataclass
 
 ALLOWED_FACT_TYPES = {"선호", "비선호", "제약", "신상", "일정", "기타"}
 
-_BOT_DIRECTIVE_PATTERNS = (
+# Words that ask the bot to remember. Members say them for real preferences too
+# ("앞으로 뿌링클 추천하지 마 기억해놔"), so they only block when the stored fact
+# itself is phrased as an order, not when they appear in the message around it.
+_REMEMBER_WORDS = (
     r"앞으로",
     r"기억해",
     r"저장해",
+)
+# Orders that change how the bot behaves. Blocked wherever they appear.
+_BOT_DIRECTIVE_PATTERNS = (
     r"대답하지\s*마",
     r"답변.*붙",
     r"말투",
@@ -94,7 +100,8 @@ def validate_memory_fact(
         return MemoryPolicyResult(False, "empty")
     if fact_type not in ALLOWED_FACT_TYPES:
         return MemoryPolicyResult(False, "unsupported_fact_type")
-    if _looks_like_bot_directive(source) or _looks_like_bot_directive(text):
+    if (_looks_like_bot_directive(source) or _looks_like_bot_directive(text)
+            or any(re.search(p, text) for p in _REMEMBER_WORDS)):
         return MemoryPolicyResult(False, "bot_directive")
     if _contains_negative_or_joke_claim(text) or _contains_negative_or_joke_claim(source):
         return MemoryPolicyResult(False, "negative_or_joke_claim")

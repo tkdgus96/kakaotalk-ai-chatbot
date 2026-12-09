@@ -28,6 +28,8 @@ class MenuAskTests(unittest.TestCase):
         for q in ("!저메추", "[a]: !ㅁㅁㅈ", "!점메추 가벼운거", "!뭐 먹지", "!자메추"):
             self.assertTrue(_is_menu_ask(q), q)
         self.assertFalse(_is_menu_ask("!오늘 날씨"))
+        # A drawing request that mentions a menu goes to the image tool, not recommend_menu.
+        self.assertFalse(_is_menu_ask("[a]: !저녁메뉴 추천을 이미지로 그려줘"))
 
 
 class CorrectionDetectTests(unittest.TestCase):

@@ -945,6 +945,10 @@ _MENU_ASK_MARKERS = ("ㅁㅁㅈ", "뭐먹지", "뭐 먹지", "메추", "메뉴 �
 
 def _is_menu_ask(query: str) -> bool:
     text = re.sub(r"^\[[^\]]+\]:\s*", "", query.strip())
+    # "메뉴 추천을 이미지로 그려줘" is a drawing request: forcing recommend_menu
+    # answered it in text with no picture (2026-12-09).
+    if re.search(r"그려|그림|이미지", text):
+        return False
     return any(m in text for m in _MENU_ASK_MARKERS)
 
 
