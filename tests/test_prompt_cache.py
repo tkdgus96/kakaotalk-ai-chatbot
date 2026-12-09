@@ -36,7 +36,10 @@ class TurnTimeTests(unittest.TestCase):
         from app.config import settings
 
         model = AsyncMock(ainvoke=AsyncMock(return_value=AIMessage(content="응")))
+        # No backstops: "날씨" answered in text would force a real tool call (a live
+        # API request: it passed locally with a real key and failed in CI).
         with patch.object(settings, "enable_model_routing", False), \
+                patch.object(graph, "_BACKSTOPS", ()), \
                 patch.object(graph, "llm_with_tools", model), \
                 patch.object(graph, "now_kst", return_value=datetime(2026, 12, 9, *now)), \
                 patch("app.services.image_service.get_recent_room_image", return_value=None):
