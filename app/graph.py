@@ -23,7 +23,8 @@ from app.chat_log import (
     set_cached_chat_summary,
 )
 from app.config import settings
-from app.dependencies import fact_extractor_llm, fallback_llm, light_llm, llm, user_profile_store, vectorstore
+from app.dependencies import (fact_extractor_llm, fallback_llm, light_llm, llm, logger, user_profile_store,
+                              vectorstore)
 from app.llm_factory import supports_cache_breakpoint, text_of, with_fallback
 from app.memory_policy import validate_memory_fact
 from app.persona import ensure_persona
@@ -1136,6 +1137,22 @@ def _normalize_chat_output(text: str) -> str:
 
 
 async def store(state: ChatState) -> dict:
+    """Fact extraction runs after the reply is sent: the user never waits for it
+    (it added a light-model call, 1~2 s, to every turn before 2026-12-09)."""
+    task = asyncio.create_task(_store_facts(state))
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+    return {}
+
+
+async def _store_facts(state: ChatState) -> None:
+    try:
+        await _store_facts_now(state)
+    except Exception as e:
+        logger.warning("fact store failed: %s", e)
+
+
+async def _store_facts_now(state: ChatState) -> None:
     room_id = state.get("room_id", settings.playground_room_id)
     sender = state.get("sender", settings.playground_sender)
     user_id = state.get("user_id")
@@ -1155,7 +1172,6 @@ async def store(state: ChatState) -> dict:
             await _extract_and_store_user_facts(content, room_id, sender, now, user_id)
             if _is_recommendation_request(content):
                 await _store_recommended_items(state, room_id, sender, user_id, now)
-    return {}
 
 
 async def _store_recommended_items(

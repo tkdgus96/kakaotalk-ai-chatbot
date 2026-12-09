@@ -94,8 +94,29 @@ async def flush_buffer(room_id: int):
         )
 
 
-async def summarize_history(messages):
-    old_messages = messages[: -settings.max_history_messages][-20:]
+# room_id -> (key of the summarized window, summary). The window moves by two
+# messages per turn, so the summary for the next turn is made in the background
+# right after a reply (prepare_next_summary) instead of while the user waits.
+_HISTORY_SUMMARY: dict[int, tuple[str, str]] = {}
+
+
+def _summary_window(messages):
+    return messages[: -settings.max_history_messages][-20:]
+
+
+def _window_key(window) -> str:
+    import hashlib
+
+    joined = "\x1f".join(f"{m.type}:{m.content}" for m in window)
+    return hashlib.sha1(joined.encode()).hexdigest()
+
+
+async def summarize_history(messages, room_id: int | None = None):
+    old_messages = _summary_window(messages)
+    key = _window_key(old_messages)
+    cached = _HISTORY_SUMMARY.get(room_id) if room_id is not None else None
+    if cached and cached[0] == key:
+        return cached[1]
     conversation = "\n".join(
         f"{'[User]' if msg.type == 'human' else '[AI]'}: {msg.content}" for msg in old_messages
     )
@@ -107,7 +128,23 @@ async def summarize_history(messages):
     # (it was the chat model: about a tenth of each turn's cost, 2026-12-09).
     response = await light_llm.ainvoke(summary_prompt,
                                        config={"metadata": {"usage_kind": "history_summary"}})
-    return text_of(response)
+    summary = text_of(response)
+    if room_id is not None:
+        _HISTORY_SUMMARY[room_id] = (key, summary)
+    return summary
+
+
+async def prepare_next_summary(room_id: int, history) -> None:
+    """Summarize the window the next turn will need, after this turn's reply."""
+    try:
+        messages = await asyncio.to_thread(lambda: history.messages)
+        if len(messages) > settings.max_history_messages:
+            await summarize_history(messages, room_id)
+    except Exception as e:
+        logger.warning("history summary prefetch failed: %s", e)
+
+
+_PREFETCH: set = set()
 
 
 def _help_text() -> str:
@@ -335,7 +372,7 @@ async def handle_chat(data: KakaoMsg):
 
         graph_messages: list = []
         if len(history_msgs) > settings.max_history_messages:
-            summary = await summarize_history(history_msgs)
+            summary = await summarize_history(history_msgs, data.room_id)
             graph_messages.append(SystemMessage(content=f"이전 대화 요약:\n{summary}"))
             graph_messages.extend(history_msgs[-settings.max_history_messages :])
         else:
@@ -393,6 +430,9 @@ async def handle_chat(data: KakaoMsg):
         user_line += f"\n{quoted_context}"
     history.add_user_message(user_line)
     history.add_ai_message(answer)
+    task = asyncio.create_task(prepare_next_summary(data.room_id, history))
+    _PREFETCH.add(task)
+    task.add_done_callback(_PREFETCH.discard)
     if answer:
         note_bot_answer(data.room_id, user_line, answer)
 
